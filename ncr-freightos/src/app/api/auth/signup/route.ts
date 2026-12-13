@@ -1,0 +1,241 @@
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import {
+  SESSION_COOKIE,
+  signSessionToken,
+  verifyFirebaseIdToken,
+} from '@/lib/auth/session';
+import { hashPassword } from '@/lib/auth/password';
+import {
+  createClientRecord,
+  createPortalUser,
+  createVehicleRecord,
+  findPortalUserByEmail,
+} from '@/lib/data/repository';
+import { SessionContext } from '@/types/freight';
+
+const baseSchema = z.object({
+  role: z.enum(['admin', 'client', 'partner']),
+  displayName: z.string().min(2),
+  email: z.string().email(),
+  phone: z.string().min(10).optional(),
+  password: z.string().min(6).optional(),
+  idToken: z.string().optional(),
+  // Client fields
+  companyName: z.string().optional(),
+  gstin: z.string().optional(),
+  industrialHub: z.string().optional(),
+  billingAddress: z.string().optional(),
+  dispatchWhatsapp: z.string().optional(),
+  // Partner (Truck Owner) fields
+  ownerPan: z.string().optional(),
+  vehicleNumber: z.string().optional(),
+  vehicleType: z
+    .enum(['14ft Closed', '17ft Closed', '20ft Closed', '32ft SXL', '32ft MXL'])
+    .optional(),
+  bankAccountNo: z.string().optional(),
+  bankIfsc: z.string().optional(),
+  // Admin invite code
+  inviteCode: z.string().optional(),
+});
+
+export async function POST(req: Request) {
+  try {
+    const raw = await req.json();
+    const parsed = baseSchema.safeParse(raw);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid signup fields' },
+        { status: 400 }
+      );
+    }
+
+    const d = parsed.data;
+    const existing = await findPortalUserByEmail(d.email);
+    if (existing) {
+      return NextResponse.json(
+        { error: 'An account with this email already exists. Please log in.' },
+        { status: 409 }
+      );
+    }
+
+    let firebaseUid: string | null = null;
+    if (d.idToken) {
+      const verified = await verifyFirebaseIdToken(d.idToken);
+      if (!verified) {
+        return NextResponse.json(
+          { error: 'Invalid Firebase signup token.' },
+          { status: 401 }
+        );
+      }
+      firebaseUid = verified.uid;
+    } else if (!d.password || d.password.length < 6) {
+      return NextResponse.json(
+        { error: 'Password must be at least 6 characters.' },
+        { status: 400 }
+      );
+    }
+
+    const passwordHash = d.password ? hashPassword(d.password) : null;
+
+    if (d.role === 'admin') {
+      const expectedCode = process.env.ADMIN_INVITE_CODE || 'NCR-ADMIN-2026';
+      if ((d.inviteCode || '').trim() !== expectedCode) {
+        return NextResponse.json(
+          { error: 'Invalid Admin Invite Code.' },
+          { status: 403 }
+        );
+      }
+      const user = await createPortalUser({
+        email: d.email,
+        phone: d.phone || null,
+        password_hash: passwordHash,
+        firebase_uid: firebaseUid,
+        role: 'admin',
+        display_name: d.displayName,
+      });
+      const session: SessionContext = {
+        role: 'admin',
+        uid: user.id,
+        displayName: user.display_name,
+        email: user.email,
+        phone: user.phone || undefined,
+        isDemo: false,
+      };
+      const res = NextResponse.json({ session }, { status: 201 });
+      res.cookies.set(SESSION_COOKIE, signSessionToken(session), {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 60 * 60 * 24 * 7,
+      });
+      return res;
+    }
+
+    if (d.role === 'client') {
+      const gstin = (d.gstin || '').trim().toUpperCase();
+      if (gstin.length !== 15) {
+        return NextResponse.json(
+          { error: 'Valid 15-character Factory GSTIN is required.' },
+          { status: 400 }
+        );
+      }
+      if (!d.companyName || !d.billingAddress) {
+        return NextResponse.json(
+          { error: 'Company Legal Name and Billing Address are required.' },
+          { status: 400 }
+        );
+      }
+
+      const client = await createClientRecord({
+        auth_uid: firebaseUid,
+        company_name: d.companyName,
+        gstin,
+        state_code: gstin.slice(0, 2),
+        industrial_hub: d.industrialHub || 'Noida / Delhi NCR',
+        billing_address: d.billingAddress,
+        dispatch_contact: d.displayName,
+        dispatch_whatsapp: d.dispatchWhatsapp || d.phone || '+919999999999',
+        accounts_email: d.email,
+        virtual_account_no: `NCRVA${gstin.slice(2, 7)}`,
+        payment_terms: '80% Advance / 20% POD',
+        credit_days: 7,
+        is_rcm_applicable: true,
+      });
+
+      const user = await createPortalUser({
+        email: d.email,
+        phone: d.dispatchWhatsapp || d.phone || null,
+        password_hash: passwordHash,
+        firebase_uid: firebaseUid,
+        role: 'client',
+        display_name: d.displayName,
+        client_id: client.id,
+      });
+
+      const session: SessionContext = {
+        role: 'client',
+        uid: user.id,
+        displayName: user.display_name,
+        email: user.email,
+        phone: user.phone || undefined,
+        clientId: client.id,
+        isDemo: false,
+      };
+      const res = NextResponse.json({ session, client }, { status: 201 });
+      res.cookies.set(SESSION_COOKIE, signSessionToken(session), {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 60 * 60 * 24 * 7,
+      });
+      return res;
+    }
+
+    // Truck Owner / Partner Signup
+    const ownerPan = (d.ownerPan || '').trim().toUpperCase();
+    const bankIfsc = (d.bankIfsc || '').trim().toUpperCase();
+    const vehicleNumber = (d.vehicleNumber || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (ownerPan.length !== 10 || !vehicleNumber || !d.bankAccountNo || bankIfsc.length !== 11) {
+      return NextResponse.json(
+        {
+          error:
+            'Provide Vehicle Number, 10-char Owner PAN, Bank Account No., and 11-char IFSC.',
+        },
+        { status: 400 }
+      );
+    }
+
+    const ownerPhone = d.phone || '+919999999999';
+    const vehicle = await createVehicleRecord({
+      owner_auth_uid: firebaseUid,
+      vehicle_number: vehicleNumber,
+      vehicle_type: d.vehicleType || '20ft Closed',
+      owner_name: d.displayName,
+      owner_pan: ownerPan,
+      owner_phone: ownerPhone,
+      bank_account_no: d.bankAccountNo,
+      bank_ifsc: bankIfsc,
+      tds_declaration_signed: false,
+      rc_verified_mparivahan: false,
+      bs6_ncr_compliant: true,
+      is_blacklisted: false,
+    });
+
+    const user = await createPortalUser({
+      email: d.email,
+      phone: ownerPhone,
+      password_hash: passwordHash,
+      firebase_uid: firebaseUid,
+      role: 'partner',
+      display_name: d.displayName,
+      owner_pan: ownerPan,
+      owner_phone: ownerPhone,
+    });
+
+    const session: SessionContext = {
+      role: 'partner',
+      uid: user.id,
+      displayName: user.display_name,
+      email: user.email,
+      phone: ownerPhone,
+      ownerPan,
+      ownerPhone,
+      isDemo: false,
+    };
+
+    const res = NextResponse.json({ session, vehicle }, { status: 201 });
+    res.cookies.set(SESSION_COOKIE, signSessionToken(session), {
+      httpOnly: true,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 60 * 60 * 24 * 7,
+    });
+    return res;
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Signup failed' },
+      { status: 500 }
+    );
+  }
+}

@@ -1,0 +1,16 @@
+# Node / Next.js workspace
+node_modules/
+.next/
+out/
+coverage/
+
+# Local sandbox data & environment secrets
+.data/
+.env*
+!.env.local.example
+*.pem
+
+# OS / TypeScript caches
+.DS_Store
+Thumbs.db
+*.tsbuildinfo

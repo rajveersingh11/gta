@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192">
+  <rect width="192" height="192" rx="36" fill="#24211f"/>
+  <rect x="24" y="54" width="102" height="68" rx="10" fill="#e85d3f"/>
+  <path d="M126 74h28l14 22v26h-42V74z" fill="#f4d06f"/>
+  <circle cx="58" cy="134" r="14" fill="#f4d06f" stroke="#24211f" stroke-width="5"/>
+  <circle cx="144" cy="134" r="14" fill="#e85d3f" stroke="#24211f" stroke-width="5"/>
+  <text x="42" y="96" font-family="sans-serif" font-weight="800" font-size="24" fill="#ffffff">NCR</text>
+</svg>

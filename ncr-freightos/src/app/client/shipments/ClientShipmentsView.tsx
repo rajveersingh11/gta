@@ -1,0 +1,197 @@
+'use client';
+
+import React, { useState } from 'react';
+import { CheckCircle2, Lock, ShieldCheck, Truck } from 'lucide-react';
+import { PodStatus, TripBundle } from '@/types/freight';
+import { formatINR } from '@/lib/utils/compliance';
+import { PhotoLightbox } from '@/components/ui/PhotoLightbox';
+import { PodStatusBadge } from '@/components/ui/StatusBadge';
+
+const MILESTONES: Array<{ label: string; statuses: PodStatus[] }> = [
+  {
+    label: 'Booked',
+    statuses: ['Booked', 'Gate KYC', 'In Transit', 'Digital POD', 'Hard Copy POD', 'Settled'],
+  },
+  {
+    label: '10-Pt Gate KYC',
+    statuses: ['Gate KYC', 'In Transit', 'Digital POD', 'Hard Copy POD', 'Settled'],
+  },
+  {
+    label: 'Sealed & Dispatched',
+    statuses: ['In Transit', 'Digital POD', 'Hard Copy POD', 'Settled'],
+  },
+  {
+    label: 'Digital POD',
+    statuses: ['Digital POD', 'Hard Copy POD', 'Settled'],
+  },
+  {
+    label: 'Settled',
+    statuses: ['Settled'],
+  },
+];
+
+export function ClientShipmentsView({ bundles }: { bundles: TripBundle[] }) {
+  const [lightbox, setLightbox] = useState<{ src: string; label: string } | null>(
+    null
+  );
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-extrabold text-[#24211f]">
+          Live Shipments &amp; Geotagged Seal Verification
+        </h1>
+        <p className="text-xs text-stone-600">
+          Track 5-step milestone progression, numbered Bolt Seal IDs, E-Way Bill Part-B mapping,
+          and loading dock photos.
+        </p>
+      </div>
+
+      <div className="space-y-4">
+        {bundles.map((b) => (
+          <div
+            key={b.trip.id}
+            className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-200 pb-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-base font-extrabold text-[#24211f]">
+                    {b.trip.lr_number}
+                  </span>
+                  <PodStatusBadge status={b.trip.pod_status} />
+                  {b.trip.kyc_complete ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                      <ShieldCheck className="h-3 w-3" /> 10-Pt Gate KYC Passed
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-800">
+                      <Lock className="h-3 w-3" /> Gate Inspection In Progress
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 text-xs text-stone-700">
+                  {b.trip.origin_hub} → <strong>{b.trip.destination_hub}</strong> •{' '}
+                  {b.trip.goods_description}
+                </div>
+              </div>
+              <div className="text-right font-mono text-xs">
+                <div className="font-bold text-[#24211f]">
+                  Freight: {formatINR(b.financials.total_client_bill)} (5% RCM)
+                </div>
+                <div className="text-[11px] text-stone-500">
+                  Paid: {formatINR(b.financials.client_adv_recd + b.financials.client_bal_recd)}{' '}
+                  | Balance: {formatINR(b.financials.client_pending)}
+                </div>
+              </div>
+            </div>
+
+            {/* 5-Step Shipment Milestone Stepper */}
+            <div className="mt-4 grid grid-cols-5 gap-2">
+              {MILESTONES.map((m, idx) => {
+                const reached = m.statuses.includes(b.trip.pod_status);
+                return (
+                  <div key={m.label} className="text-center">
+                    <div
+                      className={`mx-auto flex h-6 w-6 items-center justify-center rounded-full font-mono text-[10px] font-bold ${
+                        reached
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-stone-200 text-stone-500'
+                      }`}
+                    >
+                      {reached ? '✓' : idx + 1}
+                    </div>
+                    <div
+                      className={`mt-1 text-[10px] font-semibold ${
+                        reached ? 'text-[#24211f]' : 'text-stone-400'
+                      }`}
+                    >
+                      {m.label}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="mt-4 grid gap-3 text-xs sm:grid-cols-4">
+              <div className="rounded-xl bg-stone-50 p-3">
+                <div className="text-[10px] font-bold uppercase text-stone-500">Vehicle</div>
+                <div className="mt-0.5 flex items-center gap-1 font-mono font-bold">
+                  <Truck className="h-3.5 w-3.5 text-[#e85d3f]" />
+                  {b.vehicle?.vehicle_number || 'Assigning...'}
+                </div>
+                <div className="text-[11px] text-stone-500">
+                  {b.vehicle?.vehicle_type || '-'}
+                </div>
+              </div>
+              <div className="rounded-xl bg-stone-50 p-3">
+                <div className="text-[10px] font-bold uppercase text-stone-500">Driver</div>
+                <div className="mt-0.5 font-semibold">{b.trip.driver_name}</div>
+                <div className="font-mono text-[11px] text-stone-500">
+                  {b.trip.driver_phone}
+                </div>
+              </div>
+              <div className="rounded-xl bg-stone-50 p-3">
+                <div className="text-[10px] font-bold uppercase text-stone-500">
+                  Bolt Seal No.
+                </div>
+                <div className="mt-0.5 font-mono font-bold text-[#e85d3f]">
+                  {b.trip.bolt_seal_number || 'Pending Seal'}
+                </div>
+                <div className="text-[11px] text-stone-500">Numbered steel seal</div>
+              </div>
+              <div className="rounded-xl bg-stone-50 p-3">
+                <div className="text-[10px] font-bold uppercase text-stone-500">E-Way Bill</div>
+                <div className="mt-0.5 font-mono font-bold">
+                  {b.trip.eway_bill_no || 'Part-B Pending'}
+                </div>
+                <div className="flex items-center gap-1 text-[11px] text-emerald-700">
+                  <CheckCircle2 className="h-3 w-3" /> Transporter ID Mapped
+                </div>
+              </div>
+            </div>
+
+            {(b.trip.empty_photo_url ||
+              b.trip.loading_100_photo_url ||
+              b.trip.seal_photo_url ||
+              b.trip.pod_photo_url) && (
+              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {[
+                  ['Empty + Plate', b.trip.empty_photo_url],
+                  ['100% Loaded', b.trip.loading_100_photo_url],
+                  ['Bolt Seal', b.trip.seal_photo_url],
+                  ['Signed POD', b.trip.pod_photo_url],
+                ]
+                  .filter(([, url]) => Boolean(url))
+                  .map(([label, url]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => setLightbox({ src: url!, label: label! })}
+                      className="overflow-hidden rounded-xl border border-stone-200 p-1.5 text-left hover:border-[#e85d3f]"
+                    >
+                      <div className="mb-1 text-[10px] font-bold text-stone-600">
+                        {label}
+                      </div>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={url!}
+                        alt={label!}
+                        className="h-24 w-full rounded object-cover"
+                      />
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <PhotoLightbox
+        src={lightbox?.src || null}
+        label={lightbox?.label || ''}
+        onClose={() => setLightbox(null)}
+      />
+    </div>
+  );
+}

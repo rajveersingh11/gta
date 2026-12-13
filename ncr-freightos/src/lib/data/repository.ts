@@ -1,0 +1,1155 @@
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import {
+  Client,
+  DriverTripView,
+  FirmSettings,
+  HaltingClaim,
+  KycChecklistState,
+  PartnerDriver,
+  PaymentEvent,
+  PaymentEventType,
+  PaymentRail,
+  PodStatus,
+  PortalUser,
+  PublicTrackStatus,
+  QuoteLead,
+  Trip,
+  TripBundle,
+  TripFinancials,
+  Vehicle,
+} from '@/types/freight';
+import {
+  createSupabaseAdminClient,
+  isSupabaseAdminConfigured,
+} from '@/lib/supabase/server';
+import { resolveSignedUrl } from '@/lib/supabase/storage';
+import {
+  buildKycState,
+  createInitialSandboxDb,
+  recomputeFinancials,
+  SandboxDatabase,
+} from '@/lib/data/sandboxSeed';
+import { TEN_POINT_KYC_STEPS } from '@/lib/constants/rateCard';
+
+const SANDBOX_FILE = path.join(process.cwd(), '.data', 'sandbox-db.json');
+
+let memoryFallbackDb: SandboxDatabase | null = null;
+
+function readSandboxDb(): SandboxDatabase {
+  try {
+    if (fs.existsSync(SANDBOX_FILE)) {
+      const raw = fs.readFileSync(SANDBOX_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as SandboxDatabase;
+      if (!parsed.portal_users || parsed.portal_users.length === 0) {
+        parsed.portal_users = createInitialSandboxDb().portal_users;
+        writeSandboxDb(parsed);
+      }
+      if (!parsed.drivers) {
+        parsed.drivers = createInitialSandboxDb().drivers;
+        writeSandboxDb(parsed);
+      }
+      if (!parsed.halting_claims) {
+        parsed.halting_claims = [];
+        writeSandboxDb(parsed);
+      }
+      if (!parsed.quote_leads) {
+        parsed.quote_leads = createInitialSandboxDb().quote_leads;
+        writeSandboxDb(parsed);
+      }
+      return parsed;
+    }
+    const seed = createInitialSandboxDb();
+    writeSandboxDb(seed);
+    return seed;
+  } catch {
+    if (!memoryFallbackDb) memoryFallbackDb = createInitialSandboxDb();
+    return memoryFallbackDb;
+  }
+}
+
+function writeSandboxDb(db: SandboxDatabase): void {
+  memoryFallbackDb = db;
+  try {
+    fs.mkdirSync(path.dirname(SANDBOX_FILE), { recursive: true });
+    fs.writeFileSync(SANDBOX_FILE, JSON.stringify(db, null, 2), 'utf8');
+  } catch {
+    // Read-only filesystem fallback uses memoryFallbackDb
+  }
+}
+
+export function getStorageMode(): 'SUPABASE' | 'SANDBOX' {
+  return isSupabaseAdminConfigured() ? 'SUPABASE' : 'SANDBOX';
+}
+
+async function signFirmDocs(firm: FirmSettings): Promise<FirmSettings> {
+  const [doc_gst_reg06_url, doc_pan_card_url, doc_cancelled_cheque_url, doc_udyam_cert_url] =
+    await Promise.all([
+      resolveSignedUrl(firm.doc_gst_reg06_url),
+      resolveSignedUrl(firm.doc_pan_card_url),
+      resolveSignedUrl(firm.doc_cancelled_cheque_url),
+      resolveSignedUrl(firm.doc_udyam_cert_url),
+    ]);
+  return {
+    ...firm,
+    doc_gst_reg06_url,
+    doc_pan_card_url,
+    doc_cancelled_cheque_url,
+    doc_udyam_cert_url,
+  };
+}
+
+export async function getFirmSettings(): Promise<FirmSettings> {
+  if (!isSupabaseAdminConfigured()) {
+    return signFirmDocs(readSandboxDb().firm_settings);
+  }
+  const sb = createSupabaseAdminClient();
+  const { data } = await sb.from('firm_settings').select('*').eq('id', 1).single();
+  return signFirmDocs((data as FirmSettings) || createInitialSandboxDb().firm_settings);
+}
+
+export async function updateFirmSettings(patch: Partial<FirmSettings>): Promise<FirmSettings> {
+  const sanitizedPatch: Partial<FirmSettings> = { ...patch };
+  for (const field of [
+    'doc_gst_reg06_url',
+    'doc_pan_card_url',
+    'doc_cancelled_cheque_url',
+    'doc_udyam_cert_url',
+  ] as const) {
+    const val = sanitizedPatch[field];
+    if (
+      typeof val === 'string' &&
+      !val.startsWith('sandbox:') &&
+      !val.startsWith('kyc-docs:')
+    ) {
+      delete sanitizedPatch[field];
+    }
+  }
+
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    db.firm_settings = {
+      ...db.firm_settings,
+      ...sanitizedPatch,
+      updated_at: new Date().toISOString(),
+    };
+    writeSandboxDb(db);
+    return signFirmDocs(db.firm_settings);
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb
+    .from('firm_settings')
+    .update({ ...sanitizedPatch, updated_at: new Date().toISOString() })
+    .eq('id', 1)
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  return signFirmDocs(data as FirmSettings);
+}
+
+export async function listClients(): Promise<Client[]> {
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb().clients;
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb
+    .from('clients')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data || []) as Client[];
+}
+
+export async function createClientRecord(
+  input: Omit<Client, 'id' | 'created_at'>
+): Promise<Client> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const record: Client = {
+      ...input,
+      id: crypto.randomUUID(),
+      created_at: new Date().toISOString(),
+    };
+    db.clients.unshift(record);
+    writeSandboxDb(db);
+    return record;
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb.from('clients').insert(input).select('*').single();
+  if (error) throw new Error(error.message);
+  return data as Client;
+}
+
+export async function listVehicles(): Promise<Vehicle[]> {
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb().vehicles;
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb
+    .from('vehicles')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data || []) as Vehicle[];
+}
+
+export async function createVehicleRecord(
+  input: Omit<Vehicle, 'id' | 'created_at'>
+): Promise<Vehicle> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const record: Vehicle = {
+      ...input,
+      id: crypto.randomUUID(),
+      created_at: new Date().toISOString(),
+    };
+    db.vehicles.unshift(record);
+    writeSandboxDb(db);
+    return record;
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb.from('vehicles').insert(input).select('*').single();
+  if (error) throw new Error(error.message);
+  return data as Vehicle;
+}
+
+export async function updateVehicleCompliance(
+  vehicleId: string,
+  patch: Partial<Pick<Vehicle, 'tds_declaration_signed' | 'rc_verified_mparivahan' | 'bs6_ncr_compliant' | 'is_blacklisted'>>
+): Promise<Vehicle> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.vehicles.findIndex((v) => v.id === vehicleId);
+    if (idx === -1) throw new Error('Vehicle not found');
+    db.vehicles[idx] = { ...db.vehicles[idx], ...patch };
+    writeSandboxDb(db);
+    return db.vehicles[idx];
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb
+    .from('vehicles')
+    .update(patch)
+    .eq('id', vehicleId)
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  return data as Vehicle;
+}
+
+async function signTripPhotos(trip: Trip, driverToken?: string): Promise<Trip> {
+  const [empty_photo_url, loading_50_photo_url, loading_100_photo_url, seal_photo_url, pod_photo_url] =
+    await Promise.all([
+      resolveSignedUrl(trip.empty_photo_url, 900, driverToken),
+      resolveSignedUrl(trip.loading_50_photo_url, 900, driverToken),
+      resolveSignedUrl(trip.loading_100_photo_url, 900, driverToken),
+      resolveSignedUrl(trip.seal_photo_url, 900, driverToken),
+      resolveSignedUrl(trip.pod_photo_url, 900, driverToken),
+    ]);
+  return {
+    ...trip,
+    empty_photo_url,
+    loading_50_photo_url,
+    loading_100_photo_url,
+    seal_photo_url,
+    pod_photo_url,
+  };
+}
+
+export async function listTripBundles(filters?: {
+  clientId?: string;
+  ownerPhone?: string;
+  ownerPan?: string;
+}): Promise<TripBundle[]> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const rawBundles = db.trips
+      .map((trip): TripBundle | null => {
+        const client = db.clients.find((c) => c.id === trip.client_id);
+        const vehicle = db.vehicles.find((v) => v.id === trip.vehicle_id) || null;
+        const financials = db.financials.find((f) => f.trip_id === trip.id);
+        if (!client || !financials) return null;
+        const payment_events = db.payment_events.filter((e) => e.trip_id === trip.id);
+        return { trip, client, vehicle, financials, payment_events };
+      })
+      .filter((b): b is TripBundle => {
+        if (!b) return false;
+        if (filters?.clientId && b.client.id !== filters.clientId) return false;
+        if (filters?.ownerPan && b.vehicle?.owner_pan !== filters.ownerPan) return false;
+        if (filters?.ownerPhone && b.vehicle?.owner_phone !== filters.ownerPhone) return false;
+        return true;
+      })
+      .sort((a, b) => b.trip.created_at.localeCompare(a.trip.created_at));
+
+    return Promise.all(
+      rawBundles.map(async (b) => ({
+        ...b,
+        trip: await signTripPhotos(b.trip, b.trip.driver_token),
+      }))
+    );
+  }
+
+  const sb = createSupabaseAdminClient();
+  let query = sb
+    .from('trips')
+    .select('*, clients(*), vehicles(*), financials(*), payment_events(*)')
+    .order('created_at', { ascending: false });
+
+  if (filters?.clientId) {
+    query = query.eq('client_id', filters.clientId);
+  }
+
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+
+  const filtered = (data || [])
+    .map((row: Record<string, unknown>): TripBundle | null => {
+      const client = row.clients as Client | undefined;
+      const vehicle = (row.vehicles as Vehicle | null) || null;
+      const finRaw = Array.isArray(row.financials) ? row.financials[0] : row.financials;
+      const financials = finRaw as TripFinancials | undefined;
+      const payment_events = (row.payment_events as PaymentEvent[]) || [];
+      if (!client || !financials) return null;
+
+      const trip: Trip = { ...(row as unknown as Trip) };
+      return { trip, client, vehicle, financials, payment_events };
+    })
+    .filter((b): b is TripBundle => {
+      if (!b) return false;
+      if (filters?.ownerPan && b.vehicle?.owner_pan !== filters.ownerPan) return false;
+      if (filters?.ownerPhone && b.vehicle?.owner_phone !== filters.ownerPhone) return false;
+      return true;
+    });
+
+  return Promise.all(
+    filtered.map(async (b) => ({
+      ...b,
+      trip: await signTripPhotos(b.trip, b.trip.driver_token),
+    }))
+  );
+}
+
+export async function getTripBundle(tripId: string): Promise<TripBundle | null> {
+  const all = await listTripBundles();
+  return all.find((b) => b.trip.id === tripId) || null;
+}
+
+/**
+ * Strictly rate-isolated Driver Mobile PWA view.
+ * Strips all financial fields, client billing, and owner Khata data.
+ */
+export async function getDriverTripView(
+  tripId: string,
+  token?: string
+): Promise<DriverTripView | null> {
+  const [bundle, firm] = await Promise.all([getTripBundle(tripId), getFirmSettings()]);
+  if (!bundle) return null;
+  if (token && bundle.trip.driver_token && token !== bundle.trip.driver_token) {
+    // Allow demo inspection when token matches or is omitted in demo mode
+    if (isSupabaseAdminConfigured()) return null;
+  }
+
+  const { trip, client, vehicle } = bundle;
+  const kyc_passed_count = TEN_POINT_KYC_STEPS.filter(
+    (s) => trip.kyc_checklist?.[s.key]?.passed === true
+  ).length;
+
+  return {
+    id: trip.id,
+    lr_number: trip.lr_number,
+    trip_date: trip.trip_date,
+    origin_hub: trip.origin_hub,
+    destination_hub: trip.destination_hub,
+    consignor_name: client.company_name,
+    consignee_name: trip.consignee_name,
+    consignee_address: trip.consignee_address,
+    goods_description: trip.goods_description,
+    no_of_pkgs: trip.no_of_pkgs,
+    charged_weight_kg: trip.charged_weight_kg,
+    party_invoice_no: trip.party_invoice_no,
+    eway_bill_no: trip.eway_bill_no,
+    vehicle_number: vehicle?.vehicle_number || 'Pending Assignment',
+    vehicle_type: vehicle?.vehicle_type || 'Closed Container',
+    driver_name: trip.driver_name,
+    driver_phone: trip.driver_phone,
+    driver_dl_no: trip.driver_dl_no,
+    owner_name: vehicle?.owner_name || null,
+    owner_phone: vehicle?.owner_phone || null,
+    bolt_seal_number: trip.bolt_seal_number,
+    pod_status: trip.pod_status,
+    kyc_complete: trip.kyc_complete,
+    kyc_passed_count,
+    reported_at: trip.reported_at,
+    unloaded_at: trip.unloaded_at,
+    firm_trade_name: firm.trade_name,
+    firm_gstin: firm.gstin,
+    dispatch_phone: firm.ops_phone,
+    empty_photo_url: trip.empty_photo_url,
+    loading_50_photo_url: trip.loading_50_photo_url,
+    loading_100_photo_url: trip.loading_100_photo_url,
+    seal_photo_url: trip.seal_photo_url,
+    pod_photo_url: trip.pod_photo_url,
+  };
+}
+
+export interface CreateTripInput {
+  client_id: string;
+  vehicle_id?: string | null;
+  driver_name: string;
+  driver_phone: string;
+  driver_dl_no?: string;
+  origin_hub: string;
+  destination_hub: string;
+  consignee_name?: string;
+  consignee_address?: string;
+  consignee_gstin?: string;
+  no_of_pkgs?: number;
+  goods_description?: string;
+  actual_weight_kg?: number;
+  charged_weight_kg?: number;
+  party_invoice_no?: string;
+  party_invoice_date?: string;
+  party_invoice_value?: number;
+  eway_bill_no?: string;
+  bolt_seal_number?: string;
+  client_freight: number;
+  truck_hire: number;
+}
+
+export async function createTripWithFinancials(input: CreateTripInput): Promise<TripBundle> {
+  const tripId = crypto.randomUUID();
+  const finId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const today = now.slice(0, 10);
+
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const seq = String(db.trips.length + 1).padStart(4, '0');
+    const lr_number = `GTA/26-27/${seq}`;
+    const invoice_no = `INV/26-27/${seq}`;
+
+    const trip: Trip = {
+      id: tripId,
+      lr_number,
+      trip_date: today,
+      client_id: input.client_id,
+      vehicle_id: input.vehicle_id || null,
+      driver_name: input.driver_name,
+      driver_phone: input.driver_phone,
+      driver_dl_no: input.driver_dl_no || null,
+      driver_token: crypto.randomBytes(8).toString('hex'),
+      origin_hub: input.origin_hub,
+      destination_hub: input.destination_hub,
+      consignee_name: input.consignee_name || null,
+      consignee_address: input.consignee_address || null,
+      consignee_gstin: input.consignee_gstin || null,
+      no_of_pkgs: input.no_of_pkgs || 0,
+      goods_description: input.goods_description || null,
+      actual_weight_kg: input.actual_weight_kg || null,
+      charged_weight_kg: input.charged_weight_kg || null,
+      party_invoice_no: input.party_invoice_no || null,
+      party_invoice_date: input.party_invoice_date || null,
+      party_invoice_value: input.party_invoice_value || null,
+      eway_bill_no: input.eway_bill_no || null,
+      bolt_seal_number: input.bolt_seal_number || null,
+      freight_basis: 'TBB',
+      gst_payable_by: 'Consignor',
+      kyc_checklist: buildKycState(0),
+      kyc_complete: false,
+      pod_status: 'Booked',
+      created_at: now,
+    };
+
+    const financials = recomputeFinancials({
+      id: finId,
+      trip_id: tripId,
+      invoice_no,
+      invoice_date: today,
+      due_date: today,
+      client_freight: Number(input.client_freight),
+      client_halting: 0,
+      extra_charges: 0,
+      total_client_bill: 0,
+      truck_hire: Number(input.truck_hire),
+      truck_halting: 0,
+      total_truck_pay: 0,
+      gross_profit: 0,
+      margin_pct: 0,
+      client_adv_recd: 0,
+      client_bal_recd: 0,
+      client_pending: 0,
+      truck_adv_paid: 0,
+      truck_bal_paid: 0,
+      truck_pending: 0,
+      trip_cash_flow: 0,
+      admin_credit_override: false,
+      updated_at: now,
+    });
+
+    db.trips.unshift(trip);
+    db.financials.unshift(financials);
+    writeSandboxDb(db);
+
+    const client = db.clients.find((c) => c.id === input.client_id)!;
+    const vehicle = db.vehicles.find((v) => v.id === input.vehicle_id) || null;
+    return { trip, client, vehicle, financials, payment_events: [] };
+  }
+
+  const sb = createSupabaseAdminClient();
+  const { count } = await sb.from('trips').select('*', { count: 'exact', head: true });
+  const seq = String((count || 0) + 1).padStart(4, '0');
+  const lr_number = `GTA/26-27/${seq}`;
+
+  const { data: tripData, error: tripErr } = await sb
+    .from('trips')
+    .insert({
+      id: tripId,
+      lr_number,
+      trip_date: today,
+      client_id: input.client_id,
+      vehicle_id: input.vehicle_id || null,
+      driver_name: input.driver_name,
+      driver_phone: input.driver_phone,
+      driver_dl_no: input.driver_dl_no || null,
+      origin_hub: input.origin_hub,
+      destination_hub: input.destination_hub,
+      consignee_name: input.consignee_name || null,
+      consignee_address: input.consignee_address || null,
+      consignee_gstin: input.consignee_gstin || null,
+      no_of_pkgs: input.no_of_pkgs || 0,
+      goods_description: input.goods_description || null,
+      actual_weight_kg: input.actual_weight_kg || null,
+      charged_weight_kg: input.charged_weight_kg || null,
+      party_invoice_no: input.party_invoice_no || null,
+      party_invoice_date: input.party_invoice_date || null,
+      party_invoice_value: input.party_invoice_value || null,
+      eway_bill_no: input.eway_bill_no || null,
+      bolt_seal_number: input.bolt_seal_number || null,
+      kyc_checklist: buildKycState(0),
+      kyc_complete: false,
+      pod_status: 'Booked',
+    })
+    .select('*')
+    .single();
+  if (tripErr) throw new Error(tripErr.message);
+
+  const { error: finErr } = await sb.from('financials').insert({
+    id: finId,
+    trip_id: tripId,
+    invoice_no: `INV/26-27/${seq}`,
+    invoice_date: today,
+    due_date: today,
+    client_freight: Number(input.client_freight),
+    truck_hire: Number(input.truck_hire),
+  });
+  if (finErr) throw new Error(finErr.message);
+
+  const bundle = await getTripBundle((tripData as Trip).id);
+  if (!bundle) throw new Error('Failed to load created trip');
+  return bundle;
+}
+
+export async function updateTripKycAndMeta(
+  tripId: string,
+  patch: {
+    kyc_checklist?: Partial<KycChecklistState>;
+    bolt_seal_number?: string;
+    eway_bill_no?: string;
+    pod_status?: PodStatus;
+    vehicle_id?: string;
+    driver_name?: string;
+    driver_phone?: string;
+    driver_dl_no?: string;
+    reported_at?: string;
+    unloaded_at?: string;
+  }
+): Promise<TripBundle> {
+  const existing = await getTripBundle(tripId);
+  if (!existing) throw new Error('Trip not found');
+
+  const mergedChecklist: Partial<KycChecklistState> = {
+    ...existing.trip.kyc_checklist,
+    ...patch.kyc_checklist,
+  };
+  const kyc_complete = TEN_POINT_KYC_STEPS.every(
+    (step) => mergedChecklist[step.key]?.passed === true
+  );
+
+  const nextStatus: PodStatus =
+    patch.pod_status ||
+    (kyc_complete && existing.trip.pod_status === 'Booked'
+      ? 'Gate KYC'
+      : existing.trip.pod_status);
+
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.trips.findIndex((t) => t.id === tripId);
+    db.trips[idx] = {
+      ...db.trips[idx],
+      kyc_checklist: mergedChecklist,
+      kyc_complete,
+      bolt_seal_number: patch.bolt_seal_number ?? db.trips[idx].bolt_seal_number,
+      eway_bill_no: patch.eway_bill_no ?? db.trips[idx].eway_bill_no,
+      vehicle_id: patch.vehicle_id ?? db.trips[idx].vehicle_id,
+      driver_name: patch.driver_name ?? db.trips[idx].driver_name,
+      driver_phone: patch.driver_phone ?? db.trips[idx].driver_phone,
+      driver_dl_no: patch.driver_dl_no ?? db.trips[idx].driver_dl_no,
+      reported_at: patch.reported_at ?? db.trips[idx].reported_at,
+      unloaded_at: patch.unloaded_at ?? db.trips[idx].unloaded_at,
+      pod_status: nextStatus,
+    };
+    writeSandboxDb(db);
+    return (await getTripBundle(tripId))!;
+  }
+
+  const sb = createSupabaseAdminClient();
+  const { error } = await sb
+    .from('trips')
+    .update({
+      kyc_checklist: mergedChecklist,
+      kyc_complete,
+      bolt_seal_number: patch.bolt_seal_number ?? existing.trip.bolt_seal_number,
+      eway_bill_no: patch.eway_bill_no ?? existing.trip.eway_bill_no,
+      vehicle_id: patch.vehicle_id ?? existing.trip.vehicle_id,
+      driver_name: patch.driver_name ?? existing.trip.driver_name,
+      driver_phone: patch.driver_phone ?? existing.trip.driver_phone,
+      driver_dl_no: patch.driver_dl_no ?? existing.trip.driver_dl_no,
+      reported_at: patch.reported_at ?? existing.trip.reported_at,
+      unloaded_at: patch.unloaded_at ?? existing.trip.unloaded_at,
+      pod_status: nextStatus,
+    })
+    .eq('id', tripId);
+  if (error) throw new Error(error.message);
+  return (await getTripBundle(tripId))!;
+}
+
+export async function saveTripPhoto(
+  tripId: string,
+  slot: 'empty' | 'loading_50' | 'loading_100' | 'seal' | 'pod',
+  photoUrl: string
+): Promise<TripBundle> {
+  const columnMap = {
+    empty: 'empty_photo_url',
+    loading_50: 'loading_50_photo_url',
+    loading_100: 'loading_100_photo_url',
+    seal: 'seal_photo_url',
+    pod: 'pod_photo_url',
+  } as const;
+
+  const col = columnMap[slot];
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.trips.findIndex((t) => t.id === tripId);
+    if (idx === -1) throw new Error('Trip not found');
+    db.trips[idx] = {
+      ...db.trips[idx],
+      [col]: photoUrl,
+      pod_status: slot === 'pod' ? 'Digital POD' : db.trips[idx].pod_status,
+      unloaded_at: slot === 'pod' ? new Date().toISOString() : db.trips[idx].unloaded_at,
+    };
+    writeSandboxDb(db);
+    return (await getTripBundle(tripId))!;
+  }
+
+  const sb = createSupabaseAdminClient();
+  const updatePayload: Record<string, unknown> = { [col]: photoUrl };
+  if (slot === 'pod') {
+    updatePayload.pod_status = 'Digital POD';
+    updatePayload.unloaded_at = new Date().toISOString();
+  }
+  const { error } = await sb.from('trips').update(updatePayload).eq('id', tripId);
+  if (error) throw new Error(error.message);
+  return (await getTripBundle(tripId))!;
+}
+
+export async function recordPaymentEvent(params: {
+  tripId: string;
+  eventType: PaymentEventType;
+  rail: PaymentRail;
+  amount: number;
+  utrNumber: string;
+  transferId?: string;
+  rawPayload?: Record<string, unknown>;
+  adminCreditOverride?: boolean;
+}): Promise<TripBundle> {
+  const bundle = await getTripBundle(params.tripId);
+  if (!bundle) throw new Error('Trip not found');
+
+  const event: PaymentEvent = {
+    id: crypto.randomUUID(),
+    trip_id: params.tripId,
+    event_type: params.eventType,
+    rail: params.rail,
+    amount: Number(params.amount),
+    utr_number: params.utrNumber,
+    transfer_id: params.transferId || `EVT_${Date.now()}`,
+    status: 'SUCCESS',
+    raw_payload: params.rawPayload,
+    created_at: new Date().toISOString(),
+  };
+
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    db.payment_events.unshift(event);
+    const fIdx = db.financials.findIndex((f) => f.trip_id === params.tripId);
+    const current = { ...db.financials[fIdx] };
+    if (params.eventType === 'CLIENT_ADV_IN') current.client_adv_recd += Number(params.amount);
+    if (params.eventType === 'CLIENT_BAL_IN') current.client_bal_recd += Number(params.amount);
+    if (params.eventType === 'TRUCK_ADV_OUT') current.truck_adv_paid += Number(params.amount);
+    if (params.eventType === 'TRUCK_BAL_OUT') current.truck_bal_paid += Number(params.amount);
+    if (params.adminCreditOverride) current.admin_credit_override = true;
+
+    const recomputed = recomputeFinancials({
+      ...current,
+      updated_at: new Date().toISOString(),
+    });
+    db.financials[fIdx] = recomputed;
+
+    const tIdx = db.trips.findIndex((t) => t.id === params.tripId);
+    if (recomputed.client_pending <= 0 && recomputed.truck_pending <= 0) {
+      db.trips[tIdx].pod_status = 'Settled';
+    } else if (params.eventType === 'TRUCK_ADV_OUT' && db.trips[tIdx].pod_status === 'Gate KYC') {
+      db.trips[tIdx].pod_status = 'In Transit';
+    }
+
+    writeSandboxDb(db);
+    return (await getTripBundle(params.tripId))!;
+  }
+
+  const sb = createSupabaseAdminClient();
+  const { error: evtErr } = await sb.from('payment_events').insert({
+    id: event.id,
+    trip_id: event.trip_id,
+    event_type: event.event_type,
+    rail: event.rail,
+    amount: event.amount,
+    utr_number: event.utr_number,
+    transfer_id: event.transfer_id,
+    status: event.status,
+    raw_payload: event.raw_payload || {},
+  });
+  if (evtErr) throw new Error(evtErr.message);
+
+  const fin = bundle.financials;
+  const finPatch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (params.eventType === 'CLIENT_ADV_IN')
+    finPatch.client_adv_recd = Number(fin.client_adv_recd) + Number(params.amount);
+  if (params.eventType === 'CLIENT_BAL_IN')
+    finPatch.client_bal_recd = Number(fin.client_bal_recd) + Number(params.amount);
+  if (params.eventType === 'TRUCK_ADV_OUT')
+    finPatch.truck_adv_paid = Number(fin.truck_adv_paid) + Number(params.amount);
+  if (params.eventType === 'TRUCK_BAL_OUT')
+    finPatch.truck_bal_paid = Number(fin.truck_bal_paid) + Number(params.amount);
+  if (params.adminCreditOverride) finPatch.admin_credit_override = true;
+
+  const { error: finErr } = await sb
+    .from('financials')
+    .update(finPatch)
+    .eq('trip_id', params.tripId);
+  if (finErr) throw new Error(finErr.message);
+
+  if (params.eventType === 'TRUCK_ADV_OUT' && bundle.trip.pod_status === 'Gate KYC') {
+    await sb.from('trips').update({ pod_status: 'In Transit' }).eq('id', params.tripId);
+  }
+  return (await getTripBundle(params.tripId))!;
+}
+
+export async function addHaltingCharges(
+  tripId: string,
+  clientHaltingDelta: number,
+  truckHaltingDelta: number
+): Promise<TripBundle> {
+  const bundle = await getTripBundle(tripId);
+  if (!bundle) throw new Error('Trip not found');
+
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const fIdx = db.financials.findIndex((f) => f.trip_id === tripId);
+    const cur = db.financials[fIdx];
+    db.financials[fIdx] = recomputeFinancials({
+      ...cur,
+      client_halting: Number(cur.client_halting) + Number(clientHaltingDelta),
+      truck_halting: Number(cur.truck_halting) + Number(truckHaltingDelta),
+      updated_at: new Date().toISOString(),
+    });
+    writeSandboxDb(db);
+    return (await getTripBundle(tripId))!;
+  }
+
+  const sb = createSupabaseAdminClient();
+  const { error } = await sb
+    .from('financials')
+    .update({
+      client_halting: Number(bundle.financials.client_halting) + Number(clientHaltingDelta),
+      truck_halting: Number(bundle.financials.truck_halting) + Number(truckHaltingDelta),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('trip_id', tripId);
+  if (error) throw new Error(error.message);
+  return (await getTripBundle(tripId))!;
+}
+
+export async function findPortalUserByEmail(
+  email: string
+): Promise<PortalUser | null> {
+  const normalized = email.trim().toLowerCase();
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    return (
+      db.portal_users.find((u) => u.email.toLowerCase() === normalized) || null
+    );
+  }
+  const sb = createSupabaseAdminClient();
+  const { data } = await sb
+    .from('portal_users')
+    .select('*')
+    .ilike('email', normalized)
+    .single();
+  return (data as PortalUser) || null;
+}
+
+export async function findPortalUserByFirebase(
+  firebaseUid: string,
+  email?: string,
+  phone?: string
+): Promise<PortalUser | null> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    return (
+      db.portal_users.find(
+        (u) =>
+          u.firebase_uid === firebaseUid ||
+          (email && u.email.toLowerCase() === email.toLowerCase()) ||
+          (phone && u.phone === phone)
+      ) || null
+    );
+  }
+  const sb = createSupabaseAdminClient();
+  const { data } = await sb
+    .from('portal_users')
+    .select('*')
+    .eq('firebase_uid', firebaseUid)
+    .single();
+  if (data) return data as PortalUser;
+  if (email) return await findPortalUserByEmail(email);
+  return null;
+}
+
+export async function createPortalUser(
+  input: Omit<PortalUser, 'id' | 'created_at'>
+): Promise<PortalUser> {
+  const normalizedEmail = input.email.trim().toLowerCase();
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const exists = db.portal_users.some(
+      (u) => u.email.toLowerCase() === normalizedEmail
+    );
+    if (exists) throw new Error('An account with this email already exists.');
+    const record: PortalUser = {
+      ...input,
+      email: normalizedEmail,
+      id: crypto.randomUUID(),
+      created_at: new Date().toISOString(),
+    };
+    db.portal_users.unshift(record);
+    writeSandboxDb(db);
+    return record;
+  }
+
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb
+    .from('portal_users')
+    .insert({ ...input, email: normalizedEmail })
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  return data as PortalUser;
+}
+
+export async function listDrivers(ownerPan?: string): Promise<PartnerDriver[]> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    return ownerPan
+      ? db.drivers.filter((d) => d.owner_pan === ownerPan)
+      : db.drivers;
+  }
+  const sb = createSupabaseAdminClient();
+  let query = sb.from('drivers').select('*').order('created_at', { ascending: false });
+  if (ownerPan) {
+    query = query.eq('owner_pan', ownerPan);
+  }
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return (data || []) as PartnerDriver[];
+}
+
+export async function createDriverRecord(
+  input: Omit<PartnerDriver, 'id' | 'created_at'>
+): Promise<PartnerDriver> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const record: PartnerDriver = {
+      ...input,
+      id: crypto.randomUUID(),
+      created_at: new Date().toISOString(),
+    };
+    db.drivers.unshift(record);
+    writeSandboxDb(db);
+    return record;
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb
+    .from('drivers')
+    .insert(input)
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  return data as PartnerDriver;
+}
+
+export async function lookupDriverTripByLrAndPhone(
+  lrNumber: string,
+  driverPhone: string
+): Promise<{ tripId: string; token: string } | null> {
+  const normLr = lrNumber.trim().toUpperCase();
+  const normDigits = driverPhone.replace(/\D/g, '').slice(-10);
+  if (!normLr || normDigits.length < 10) return null;
+
+  const bundles = await listTripBundles();
+  const match = bundles.find(
+    (b) =>
+      b.trip.lr_number.toUpperCase() === normLr &&
+      b.trip.driver_phone.replace(/\D/g, '').slice(-10) === normDigits
+  );
+  if (!match) return null;
+  return { tripId: match.trip.id, token: match.trip.driver_token };
+}
+
+export async function findPortalUserByPhone(
+  phone: string,
+  role?: 'admin' | 'client' | 'partner'
+): Promise<PortalUser | null> {
+  const digits = phone.replace(/\D/g, '').slice(-10);
+  if (digits.length < 10) return null;
+
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    return (
+      db.portal_users.find(
+        (u) =>
+          (!role || u.role === role) &&
+          (u.phone || u.owner_phone || '').replace(/\D/g, '').slice(-10) === digits
+      ) || null
+    );
+  }
+  const sb = createSupabaseAdminClient();
+  const { data } = await sb.from('portal_users').select('*');
+  const list = (data || []) as PortalUser[];
+  return (
+    list.find(
+      (u) =>
+        (!role || u.role === role) &&
+        (u.phone || u.owner_phone || '').replace(/\D/g, '').slice(-10) === digits
+    ) || null
+  );
+}
+
+export async function listHaltingClaims(filters?: {
+  ownerPan?: string;
+  tripId?: string;
+}): Promise<HaltingClaim[]> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    return db.halting_claims
+      .filter((c) => {
+        if (filters?.ownerPan && c.owner_pan !== filters.ownerPan) return false;
+        if (filters?.tripId && c.trip_id !== filters.tripId) return false;
+        return true;
+      })
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+  const sb = createSupabaseAdminClient();
+  let query = sb
+    .from('halting_claims')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (filters?.ownerPan) query = query.eq('owner_pan', filters.ownerPan);
+  if (filters?.tripId) query = query.eq('trip_id', filters.tripId);
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return (data || []) as HaltingClaim[];
+}
+
+export async function createHaltingClaim(input: {
+  trip_id: string;
+  lr_number: string;
+  owner_pan: string;
+  days: number;
+  rate_per_day: number;
+  reason?: string;
+}): Promise<HaltingClaim> {
+  const amount = Math.round(Number(input.days) * Number(input.rate_per_day));
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const record: HaltingClaim = {
+      id: crypto.randomUUID(),
+      trip_id: input.trip_id,
+      lr_number: input.lr_number,
+      owner_pan: input.owner_pan,
+      days: Number(input.days),
+      rate_per_day: Number(input.rate_per_day),
+      amount,
+      reason: input.reason || null,
+      status: 'PENDING',
+      created_at: new Date().toISOString(),
+    };
+    db.halting_claims.unshift(record);
+    writeSandboxDb(db);
+    return record;
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb
+    .from('halting_claims')
+    .insert({
+      trip_id: input.trip_id,
+      lr_number: input.lr_number,
+      owner_pan: input.owner_pan,
+      days: Number(input.days),
+      rate_per_day: Number(input.rate_per_day),
+      amount,
+      reason: input.reason || null,
+      status: 'PENDING',
+    })
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  return data as HaltingClaim;
+}
+
+export async function reviewHaltingClaim(
+  claimId: string,
+  decision: 'APPROVED' | 'REJECTED'
+): Promise<HaltingClaim> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.halting_claims.findIndex((c) => c.id === claimId);
+    if (idx === -1) throw new Error('Halting claim not found');
+    const claim = db.halting_claims[idx];
+    if (claim.status !== 'PENDING') {
+      throw new Error(`Claim already ${claim.status}`);
+    }
+    db.halting_claims[idx] = { ...claim, status: decision };
+    writeSandboxDb(db);
+    if (decision === 'APPROVED') {
+      await addHaltingCharges(claim.trip_id, claim.amount, claim.amount);
+    }
+    return db.halting_claims[idx];
+  }
+
+  const sb = createSupabaseAdminClient();
+  const { data: existing, error: fetchErr } = await sb
+    .from('halting_claims')
+    .select('*')
+    .eq('id', claimId)
+    .single();
+  if (fetchErr || !existing) throw new Error('Halting claim not found');
+  const claim = existing as HaltingClaim;
+  if (claim.status !== 'PENDING') throw new Error(`Claim already ${claim.status}`);
+
+  const { data, error } = await sb
+    .from('halting_claims')
+    .update({ status: decision })
+    .eq('id', claimId)
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  if (decision === 'APPROVED') {
+    await addHaltingCharges(claim.trip_id, claim.amount, claim.amount);
+  }
+  return data as HaltingClaim;
+}
+
+export async function listQuoteLeads(): Promise<QuoteLead[]> {
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb().quote_leads.sort((a, b) =>
+      b.created_at.localeCompare(a.created_at)
+    );
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb
+    .from('quote_leads')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data || []) as QuoteLead[];
+}
+
+export async function createQuoteLead(
+  input: Omit<QuoteLead, 'id' | 'status' | 'created_at'>
+): Promise<QuoteLead> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const lead: QuoteLead = {
+      ...input,
+      id: crypto.randomUUID(),
+      status: 'NEW',
+      created_at: new Date().toISOString(),
+    };
+    db.quote_leads.unshift(lead);
+    writeSandboxDb(db);
+    return lead;
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb
+    .from('quote_leads')
+    .insert({ ...input, status: 'NEW' })
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  return data as QuoteLead;
+}
+
+export async function updateQuoteLeadStatus(
+  id: string,
+  status: QuoteLead['status']
+): Promise<QuoteLead> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.quote_leads.findIndex((l) => l.id === id);
+    if (idx === -1) throw new Error('Lead not found');
+    db.quote_leads[idx] = { ...db.quote_leads[idx], status };
+    writeSandboxDb(db);
+    return db.quote_leads[idx];
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb
+    .from('quote_leads')
+    .update({ status })
+    .eq('id', id)
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  return data as QuoteLead;
+}
+
+export async function lookupPublicTripStatus(
+  lrNumber: string
+): Promise<PublicTrackStatus | null> {
+  const norm = lrNumber.trim().toUpperCase();
+  if (!norm) return null;
+  const bundles = await listTripBundles();
+  const b = bundles.find((x) => x.trip.lr_number.toUpperCase() === norm);
+  if (!b) return null;
+  return {
+    lr_number: b.trip.lr_number,
+    trip_date: b.trip.trip_date,
+    origin_hub: b.trip.origin_hub,
+    destination_hub: b.trip.destination_hub,
+    vehicle_type: b.vehicle?.vehicle_type || 'Closed Container',
+    kyc_complete: b.trip.kyc_complete,
+    bolt_seal_number: b.trip.bolt_seal_number,
+    pod_status: b.trip.pod_status,
+    reported_at: b.trip.reported_at,
+    unloaded_at: b.trip.unloaded_at,
+  };
+}

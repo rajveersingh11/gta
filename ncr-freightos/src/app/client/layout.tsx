@@ -1,0 +1,68 @@
+import React from 'react';
+import Link from 'next/link';
+import { redirect } from 'next/navigation';
+import { Building2 } from 'lucide-react';
+import { getServerSession } from '@/lib/auth/session';
+import { listClients } from '@/lib/data/repository';
+import { RoleSwitcherBanner } from '@/components/ui/RoleSwitcherBanner';
+import { ClientHeaderNav, NavItem } from '@/components/ui/NavLinks';
+
+export const dynamic = 'force-dynamic';
+
+export default async function ClientLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  const session = await getServerSession();
+  if (!session || session.role !== 'client') {
+    redirect('/login?portal=client&next=/client/book');
+  }
+
+  const clients = await listClients();
+  const activeClient =
+    clients.find((c) => c.id === session.clientId) || clients[0] || null;
+
+  const navItems: NavItem[] = [
+    { href: '/client/book', label: 'Book Container', icon: 'book' },
+    { href: '/client/shipments', label: 'Live Shipments', icon: 'shipments' },
+    { href: '/client/vault', label: 'Compliance Vault', icon: 'vault' },
+  ];
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#f6f4f1]">
+      <RoleSwitcherBanner
+        currentRole={session.role}
+        displayName={session.displayName || session.email}
+        isDemo={session.isDemo}
+      />
+
+      <header className="border-b border-stone-800 bg-[#24211f] px-4 py-3 text-white sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <Link href="/" className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#e85d3f] text-white">
+                <Building2 className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="text-sm font-extrabold">NCR FreightOS</div>
+                <div className="font-mono text-[10px] text-[#f4d06f]">
+                  FACTORY CLIENT PORTAL
+                </div>
+              </div>
+            </Link>
+            {activeClient && (
+              <span className="rounded-full border border-stone-700 bg-stone-900 px-3 py-1 font-mono text-[11px] text-stone-200">
+                {activeClient.company_name} • {activeClient.gstin}
+              </span>
+            )}
+          </div>
+
+          <ClientHeaderNav items={navItems} />
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-6xl flex-1 p-4 sm:p-6">{children}</main>
+    </div>
+  );
+}

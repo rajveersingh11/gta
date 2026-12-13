@@ -1,0 +1,776 @@
+'use client';
+
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  FileText,
+  Lock,
+  MapPin,
+  MessageSquare,
+  Navigation,
+  Phone,
+  Printer,
+  ShieldCheck,
+  Truck,
+  ZoomIn,
+} from 'lucide-react';
+import { DriverTripView } from '@/types/freight';
+import { compressDriverPhoto } from '@/lib/utils/compressImage';
+import { formatWhatsAppUrl } from '@/lib/utils/compliance';
+import { useToast } from '@/components/ui/ToastProvider';
+import { PhotoLightbox } from '@/components/ui/PhotoLightbox';
+
+type PhotoSlot = 'empty' | 'loading_50' | 'loading_100' | 'seal' | 'pod';
+type DriverTab = 'duty' | 'photos' | 'docs';
+
+const UPLOAD_STEPS: Array<{
+  slot: PhotoSlot;
+  titleEn: string;
+  titleHi: string;
+  subtitleEn: string;
+  subtitleHi: string;
+  field: keyof Pick<
+    DriverTripView,
+    | 'empty_photo_url'
+    | 'loading_50_photo_url'
+    | 'loading_100_photo_url'
+    | 'seal_photo_url'
+    | 'pod_photo_url'
+  >;
+}> = [
+  {
+    slot: 'empty',
+    titleEn: '1. Empty Container + Front Plate',
+    titleHi: '1. Khali Container + Gaadi Number Plate',
+    subtitleEn: 'Click before loading starts at factory dock',
+    subtitleHi: 'Load shuru hone se pehle gate par click karein',
+    field: 'empty_photo_url',
+  },
+  {
+    slot: 'loading_50',
+    titleEn: '2. 50% Loaded Photo',
+    titleHi: '2. Aadha Load (50%) Photo',
+    subtitleEn: 'Mid-loading cargo stacking verification',
+    subtitleHi: 'Maal aadha bharne ke baad photo daalein',
+    field: 'loading_50_photo_url',
+  },
+  {
+    slot: 'loading_100',
+    titleEn: '3. 100% Loaded (Before Door Close)',
+    titleHi: '3. Poora Load (100% Darwaza Band Se Pehle)',
+    subtitleEn: 'Full container check before sealing',
+    subtitleHi: 'Container seal karne se pehle photo lein',
+    field: 'loading_100_photo_url',
+  },
+  {
+    slot: 'seal',
+    titleEn: '4. Locked Bolt Seal + Rear Plate',
+    titleHi: '4. Bolt Seal + Peeche Number Plate Photo',
+    subtitleEn: 'Must show serial number clearly',
+    subtitleHi: 'Seal ka serial number saaf dikhna chahiye',
+    field: 'seal_photo_url',
+  },
+  {
+    slot: 'pod',
+    titleEn: '5. Signed POD Copy (Unloaded)',
+    titleHi: '5. Signed POD Copy (Delivery Ke Baad)',
+    subtitleEn: 'Receiver sign & stamp on LR yellow copy',
+    subtitleHi: 'Party sign aur stamp wali LR photo daalein',
+    field: 'pod_photo_url',
+  },
+];
+
+function getDriverTokenFromUrl(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return new URLSearchParams(window.location.search).get('token') || undefined;
+}
+
+function formatShortTime(iso?: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }) {
+  const { pushToast } = useToast();
+  const [trip, setTrip] = useState<DriverTripView>(initialTrip);
+  const [lang, setLang] = useState<'en' | 'hi'>('en');
+  const [activeTab, setActiveTab] = useState<DriverTab>('duty');
+  const [uploadingSlot, setUploadingSlot] = useState<PhotoSlot | null>(null);
+  const [checkinBusy, setCheckinBusy] = useState<string | null>(null);
+  const [sealInput, setSealInput] = useState(initialTrip.bolt_seal_number || '');
+  const [compressedSizes, setCompressedSizes] = useState<Record<string, number>>({});
+  const [lightbox, setLightbox] = useState<{ src: string; label: string } | null>(null);
+
+  const completedCount = UPLOAD_STEPS.filter((s) => Boolean(trip[s.field])).length;
+  const pct = Math.round((completedCount / UPLOAD_STEPS.length) * 100);
+  const dispatchPhone = trip.dispatch_phone || '+919876543210';
+
+  const mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(
+    trip.origin_hub
+  )}&destination=${encodeURIComponent(trip.destination_hub)}`;
+
+  const detentionWhatsAppUrl = formatWhatsAppUrl(
+    dispatchPhone,
+    `Driver Update - LR: ${trip.lr_number} | Vehicle: ${trip.vehicle_number} | Driver: ${trip.driver_name} | Seal: ${trip.bolt_seal_number || 'Pending'} | Status: ${trip.pod_status}. Requesting dispatch desk assistance.`
+  );
+
+  async function handleFileSelect(slot: PhotoSlot, file: File | undefined) {
+    if (!file) return;
+    setUploadingSlot(slot);
+    try {
+      const compressed = await compressDriverPhoto(file);
+      const sizeKb = Math.round(compressed.size / 1024);
+      const driverToken = getDriverTokenFromUrl();
+
+      const form = new FormData();
+      form.append('file', compressed);
+      form.append('bucket', 'pod-photos');
+      form.append('key', slot);
+      form.append('tripId', trip.id);
+      if (driverToken) form.append('driverToken', driverToken);
+
+      const uploadRes = await fetch('/api/storage/upload', {
+        method: 'POST',
+        body: form,
+      });
+      const uploadJson = (await uploadRes.json()) as {
+        storageRef?: string;
+        error?: string;
+      };
+      if (!uploadRes.ok || !uploadJson.storageRef) {
+        throw new Error(uploadJson.error || 'Storage upload failed');
+      }
+
+      const res = await fetch(`/api/trips/${trip.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'upload_photo',
+          photoSlot: slot,
+          photoUrl: uploadJson.storageRef,
+          driverToken,
+        }),
+      });
+      const json = (await res.json()) as { driverTrip?: DriverTripView; error?: string };
+      if (!res.ok || !json.driverTrip) {
+        throw new Error(json.error || 'Upload failed');
+      }
+      setTrip(json.driverTrip);
+      setCompressedSizes((prev) => ({ ...prev, [slot]: sizeKb }));
+      pushToast(
+        lang === 'hi'
+          ? `Photo save ho gaya (${sizeKb} KB)`
+          : `Uploaded ${slot.toUpperCase()} (${sizeKb} KB)`,
+        'success'
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Photo upload failed', 'error');
+    } finally {
+      setUploadingSlot(null);
+    }
+  }
+
+  async function handleDutyCheckin(
+    checkinType: 'gate_in' | 'confirm_seal' | 'arrived_drop',
+    e?: React.FormEvent
+  ) {
+    if (e) e.preventDefault();
+    setCheckinBusy(checkinType);
+    try {
+      const driverToken = getDriverTokenFromUrl();
+      const res = await fetch(`/api/trips/${trip.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'driver_checkin',
+          checkinType,
+          bolt_seal_number: checkinType === 'confirm_seal' ? sealInput : undefined,
+          driverToken,
+        }),
+      });
+      const json = (await res.json()) as { driverTrip?: DriverTripView; error?: string };
+      if (!res.ok || !json.driverTrip) {
+        throw new Error(json.error || 'Update failed');
+      }
+      setTrip(json.driverTrip);
+      if (checkinType === 'confirm_seal') {
+        setSealInput(json.driverTrip.bolt_seal_number || sealInput);
+      }
+      pushToast(
+        checkinType === 'gate_in'
+          ? 'Factory Gate arrival time stamped'
+          : checkinType === 'confirm_seal'
+            ? `Bolt Seal ${json.driverTrip.bolt_seal_number} saved`
+            : 'Delivery arrival stamped — click Signed POD Photo (#5)',
+        'success'
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Check-in failed', 'error');
+    } finally {
+      setCheckinBusy(null);
+    }
+  }
+
+  const reportedLabel = formatShortTime(trip.reported_at);
+  const unloadedLabel = formatShortTime(trip.unloaded_at);
+
+  return (
+    <div className="space-y-4 pb-24 print:pb-0">
+      {/* High-Contrast Cab Summary Header */}
+      <div className="rounded-2xl border border-stone-800 bg-[#24211f] p-4 shadow-lg print:hidden">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="rounded-full bg-[#e85d3f] px-2.5 py-0.5 font-mono text-xs font-extrabold text-white">
+                {trip.lr_number}
+              </span>
+              <span className="rounded-full border border-stone-700 bg-stone-900 px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#f4d06f]">
+                {trip.pod_status.toUpperCase()}
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-950/70 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                <ShieldCheck className="h-3 w-3" /> ZERO-RATE
+              </span>
+            </div>
+            <div className="mt-2 text-base font-extrabold text-white">
+              {trip.driver_name}
+            </div>
+            <div className="font-mono text-[11px] text-stone-400">
+              {trip.vehicle_number} ({trip.vehicle_type}) • DL: {trip.driver_dl_no || 'On File'}
+            </div>
+          </div>
+
+          <div className="flex rounded-xl border border-stone-700 bg-stone-900 p-0.5 text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => setLang('en')}
+              className={`rounded-lg px-2.5 py-1 transition ${
+                lang === 'en' ? 'bg-[#f4d06f] text-[#24211f]' : 'text-stone-400'
+              }`}
+            >
+              English
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('hi')}
+              className={`rounded-lg px-2.5 py-1 transition ${
+                lang === 'hi' ? 'bg-[#f4d06f] text-[#24211f]' : 'text-stone-400'
+              }`}
+            >
+              Hinglish
+            </button>
+          </div>
+        </div>
+
+        {/* 5-Photo & Duty Readiness Bar */}
+        <div className="mt-4">
+          <div className="flex justify-between font-mono text-[11px] font-bold">
+            <span className="text-stone-300">
+              {lang === 'hi' ? 'TRIP PHOTO & POD PROGRESS' : 'PHOTO KYC & e-POD'}
+            </span>
+            <span className="text-[#f4d06f]">
+              {completedCount} / {UPLOAD_STEPS.length} ({pct}%)
+            </span>
+          </div>
+          <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-stone-800">
+            <div
+              className="h-full rounded-full bg-emerald-500 transition-all"
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+        </div>
+
+        {/* 3 Mobile Tabs */}
+        <div className="mt-4 grid grid-cols-3 gap-1.5 rounded-xl bg-stone-900 p-1 text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => setActiveTab('duty')}
+            className={`flex items-center justify-center gap-1 rounded-lg py-2 transition ${
+              activeTab === 'duty'
+                ? 'bg-[#e85d3f] text-white shadow'
+                : 'text-stone-400 hover:text-white'
+            }`}
+          >
+            <ClipboardCheck className="h-3.5 w-3.5" />
+            <span>{lang === 'hi' ? 'Duty / Gate' : 'Duty Check-In'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('photos')}
+            className={`flex items-center justify-center gap-1 rounded-lg py-2 transition ${
+              activeTab === 'photos'
+                ? 'bg-[#e85d3f] text-white shadow'
+                : 'text-stone-400 hover:text-white'
+            }`}
+          >
+            <Camera className="h-3.5 w-3.5" />
+            <span>
+              {lang === 'hi' ? `Photos (${completedCount}/5)` : `5 Photos (${completedCount})`}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('docs')}
+            className={`flex items-center justify-center gap-1 rounded-lg py-2 transition ${
+              activeTab === 'docs'
+                ? 'bg-[#e85d3f] text-white shadow'
+                : 'text-stone-400 hover:text-white'
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>{lang === 'hi' ? 'LR Gate Pass' : 'LR Pass'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* TAB 1: DUTY CHECK-INS, ROUTE & SEAL */}
+      {activeTab === 'duty' && (
+        <div className="space-y-3.5 print:hidden">
+          {/* Route & Navigation Card */}
+          <div className="rounded-2xl border border-stone-800 bg-[#24211f] p-4 space-y-3">
+            <div className="flex items-start gap-2.5 text-sm">
+              <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+              <div>
+                <div className="text-[10px] font-bold uppercase text-stone-400">
+                  {lang === 'hi' ? 'Maal Uthane Ki Factory (Pickup)' : 'Pickup Factory'}
+                </div>
+                <div className="font-bold text-white">{trip.origin_hub}</div>
+                <div className="text-xs text-stone-400">{trip.consignor_name}</div>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5 text-sm">
+              <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#e85d3f]" />
+              <div>
+                <div className="text-[10px] font-bold uppercase text-stone-400">
+                  {lang === 'hi' ? 'Delivery Point (Drop)' : 'Drop Consignee'}
+                </div>
+                <div className="font-bold text-white">{trip.destination_hub}</div>
+                {trip.consignee_name && (
+                  <div className="text-xs text-stone-300">{trip.consignee_name}</div>
+                )}
+                {trip.consignee_address && (
+                  <div className="text-[11px] text-stone-400">{trip.consignee_address}</div>
+                )}
+              </div>
+            </div>
+
+            <a
+              href={mapsUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#f4d06f] py-3 text-sm font-extrabold text-[#24211f] hover:bg-amber-300"
+            >
+              <Navigation className="h-4 w-4" />
+              {lang === 'hi' ? 'Google Maps Rasta Kholen' : 'Open Route in Google Maps'}
+            </a>
+          </div>
+
+          {/* 3-Step Driver Check-In Actions */}
+          <div className="rounded-2xl border border-stone-800 bg-[#24211f] p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#f4d06f]">
+                {lang === 'hi' ? 'Gate & Delivery Check-In' : 'Live Duty Check-Ins'}
+              </h2>
+              <span className="font-mono text-[10px] text-stone-400">
+                KYC {trip.kyc_passed_count}/10
+              </span>
+            </div>
+
+            {/* Step 1: Gate Arrival Check-in */}
+            <div className="rounded-xl border border-stone-700 bg-stone-900 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-white">
+                    {lang === 'hi'
+                      ? '1. Pickup Factory Gate Pahunch Gaye?'
+                      : '1. Factory Gate Arrival (Detention Proof)'}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-stone-400">
+                    {reportedLabel ? (
+                      <span className="inline-flex items-center gap-1 text-emerald-400">
+                        <Clock className="h-3 w-3" /> Checked in: {reportedLabel}
+                      </span>
+                    ) : lang === 'hi' ? (
+                      'Gate par pahunche hi button dabayein (halting proof ke liye)'
+                    ) : (
+                      'Tap on arrival to log verified factory gate timestamp'
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={Boolean(reportedLabel) || checkinBusy === 'gate_in'}
+                  onClick={() => handleDutyCheckin('gate_in')}
+                  className={`shrink-0 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
+                    reportedLabel
+                      ? 'bg-emerald-700/40 text-emerald-300'
+                      : 'bg-[#e85d3f] text-white hover:bg-[#d14c30]'
+                  }`}
+                >
+                  {checkinBusy === 'gate_in'
+                    ? 'Saving...'
+                    : reportedLabel
+                      ? 'Checked In ✓'
+                      : lang === 'hi'
+                        ? 'Gate Pahuncha'
+                        : 'Mark Gate-In'}
+                </button>
+              </div>
+            </div>
+
+            {/* Step 2: Bolt Seal Confirm / Update */}
+            <form
+              onSubmit={(e) => handleDutyCheckin('confirm_seal', e)}
+              className="rounded-xl border border-stone-700 bg-stone-900 p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <Lock className="h-3.5 w-3.5 text-[#f4d06f]" />
+                  {lang === 'hi'
+                    ? '2. Factory Bolt Seal Number Confirm Karein'
+                    : '2. Confirm / Enter Bolt Seal Serial No'}
+                </span>
+                {trip.bolt_seal_number && (
+                  <span className="font-mono text-[10px] font-bold text-emerald-400">
+                    Saved: {trip.bolt_seal_number}
+                  </span>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={sealInput}
+                  onChange={(e) => setSealInput(e.target.value.toUpperCase())}
+                  placeholder="SEAL-88435"
+                  className="flex-1 rounded-lg border border-stone-700 bg-[#141210] px-3 py-2 font-mono text-xs text-[#f4d06f] focus:border-[#f4d06f] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={checkinBusy === 'confirm_seal' || sealInput.trim().length < 4}
+                  className="rounded-lg bg-[#f4d06f] px-3.5 py-2 text-xs font-extrabold text-[#24211f] hover:bg-amber-300 disabled:opacity-50"
+                >
+                  {checkinBusy === 'confirm_seal'
+                    ? 'Saving...'
+                    : lang === 'hi'
+                      ? 'Seal Save'
+                      : 'Save Seal'}
+                </button>
+              </div>
+            </form>
+
+            {/* Step 3: Delivery Arrival */}
+            <div className="rounded-xl border border-stone-700 bg-stone-900 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-white">
+                    {lang === 'hi'
+                      ? '3. Delivery Unloading Point Pahunch Gaye?'
+                      : '3. Delivery Unloading Point Arrival'}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-stone-400">
+                    {unloadedLabel ? (
+                      <span className="inline-flex items-center gap-1 text-emerald-400">
+                        <Clock className="h-3 w-3" /> Arrived / Unloaded: {unloadedLabel}
+                      </span>
+                    ) : lang === 'hi' ? (
+                      'Party gate par pahunch kar click karein, phir Photo #5 lein'
+                    ) : (
+                      'Mark dock arrival before capturing signed POD photo'
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={Boolean(unloadedLabel) || checkinBusy === 'arrived_drop'}
+                  onClick={() => handleDutyCheckin('arrived_drop')}
+                  className={`shrink-0 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
+                    unloadedLabel
+                      ? 'bg-emerald-700/40 text-emerald-300'
+                      : 'bg-emerald-600 text-white hover:bg-emerald-500'
+                  }`}
+                >
+                  {checkinBusy === 'arrived_drop'
+                    ? 'Saving...'
+                    : unloadedLabel
+                      ? 'Arrived ✓'
+                      : lang === 'hi'
+                        ? 'Delivery Pahuncha'
+                        : 'Mark Arrived'}
+                </button>
+              </div>
+            </div>
+
+            {/* Next Step CTA into Photos + Gate Delay Alert */}
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setActiveTab('photos')}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-[#e85d3f] py-2.5 text-xs font-extrabold text-white hover:bg-[#d14c30]"
+              >
+                <Camera className="h-4 w-4" />
+                {lang === 'hi' ? 'Photo Upload Kholen' : `Capture Photos (${completedCount}/5)`}
+              </button>
+              <a
+                href={detentionWhatsAppUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-stone-700 bg-stone-900 py-2.5 text-xs font-bold text-amber-300 hover:bg-stone-800"
+              >
+                <AlertTriangle className="h-4 w-4" />
+                {lang === 'hi' ? 'Gate Delay / SOS' : 'Report Delay'}
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: 5-PHOTO GATE KYC & SIGNED POD */}
+      {activeTab === 'photos' && (
+        <div className="space-y-3 print:hidden">
+          {UPLOAD_STEPS.map((step) => {
+            const uploadedUrl = trip[step.field];
+            const isBusy = uploadingSlot === step.slot;
+            const kb = compressedSizes[step.slot];
+            return (
+              <div
+                key={step.slot}
+                className={`rounded-2xl border p-4 transition ${
+                  uploadedUrl
+                    ? 'border-emerald-600 bg-emerald-950/35'
+                    : 'border-stone-700 bg-[#24211f]'
+                }`}
+              >
+                <label className="block cursor-pointer active:scale-[0.99]">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    disabled={isBusy}
+                    onChange={(e) => handleFileSelect(step.slot, e.target.files?.[0])}
+                  />
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-extrabold text-white">
+                        {lang === 'hi' ? step.titleHi : step.titleEn}
+                      </div>
+                      <div className="mt-0.5 text-xs text-stone-400">
+                        {lang === 'hi' ? step.subtitleHi : step.subtitleEn}
+                      </div>
+                    </div>
+                    <div
+                      className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl ${
+                        uploadedUrl
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-[#e85d3f] text-white'
+                      }`}
+                    >
+                      {uploadedUrl ? (
+                        <CheckCircle2 className="h-7 w-7" />
+                      ) : (
+                        <Camera className="h-7 w-7" />
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-2 font-mono text-[11px] font-bold text-[#f4d06f]">
+                    {isBusy
+                      ? 'Compressing (<180 KB) & uploading...'
+                      : uploadedUrl
+                        ? `PHOTO SAVED${kb ? ` (${kb} KB)` : ''} — Tap card to retake`
+                        : lang === 'hi'
+                          ? 'PHOTO KHINCHNE KE LIYE DABAYEIN'
+                          : 'TAP TO CAPTURE PHOTO'}
+                  </div>
+                </label>
+
+                {uploadedUrl && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightbox({
+                        src: uploadedUrl,
+                        label: lang === 'hi' ? step.titleHi : step.titleEn,
+                      })
+                    }
+                    className="group relative mt-3 block w-full overflow-hidden rounded-xl border border-stone-700"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={uploadedUrl}
+                      alt={step.titleEn}
+                      className="h-36 w-full object-cover"
+                    />
+                    <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-black/75 px-2 py-1 text-[10px] font-bold text-white">
+                      <ZoomIn className="h-3 w-3 text-[#f4d06f]" /> Zoom
+                    </span>
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* TAB 3: DIGITAL LR GATE PASS & CHECKPOST GLOVEBOX (ZERO-RATE) */}
+      {activeTab === 'docs' && (
+        <div className="space-y-3.5">
+          <div className="rounded-2xl border border-stone-700 bg-white p-5 text-[#24211f] shadow-lg print:border print:shadow-none">
+            <div className="flex items-start justify-between gap-2 border-b border-stone-200 pb-3">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase text-[#e85d3f]">
+                  <Truck className="h-4 w-4" />
+                  {trip.firm_trade_name || 'NCR FreightOS Carrier'}
+                </div>
+                <h2 className="mt-0.5 text-base font-extrabold">
+                  Driver Copy — Digital LR &amp; Gate Pass
+                </h2>
+                {trip.firm_gstin && (
+                  <div className="font-mono text-[10px] text-stone-500">
+                    GTA GSTIN: {trip.firm_gstin}
+                  </div>
+                )}
+              </div>
+              <span className="rounded-lg bg-[#24211f] px-2.5 py-1 font-mono text-xs font-bold text-[#f4d06f]">
+                {trip.lr_number}
+              </span>
+            </div>
+
+            <div className="mt-3 rounded-lg bg-amber-50 px-3 py-2 font-mono text-[10px] font-bold text-amber-900">
+              ZERO-RATE DRIVER COPY — Freight, Margin &amp; Billing Rates Excluded
+            </div>
+
+            <div className="mt-3.5 grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <div className="text-[10px] font-bold uppercase text-stone-400">Trip Date</div>
+                <div className="font-mono font-bold">{trip.trip_date}</div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase text-stone-400">Vehicle / Type</div>
+                <div className="font-mono font-bold">
+                  {trip.vehicle_number} ({trip.vehicle_type})
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase text-stone-400">
+                  Consignor (Pickup)
+                </div>
+                <div className="font-bold">{trip.consignor_name}</div>
+                <div className="text-[11px] text-stone-600">{trip.origin_hub}</div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase text-stone-400">
+                  Consignee (Drop)
+                </div>
+                <div className="font-bold">{trip.consignee_name || 'Factory Receiver'}</div>
+                <div className="text-[11px] text-stone-600">{trip.destination_hub}</div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase text-stone-400">Driver &amp; DL</div>
+                <div className="font-bold">{trip.driver_name}</div>
+                <div className="font-mono text-[11px] text-stone-600">
+                  {trip.driver_dl_no || 'DL Verified'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase text-stone-400">
+                  Bolt Seal Serial
+                </div>
+                <div className="font-mono font-extrabold text-[#e85d3f]">
+                  {trip.bolt_seal_number || 'Pending Seal'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase text-stone-400">
+                  Cargo &amp; Load
+                </div>
+                <div className="font-semibold">
+                  {trip.goods_description || 'Industrial Boxed Goods'}
+                </div>
+                <div className="font-mono text-[11px] text-stone-600">
+                  {trip.no_of_pkgs || 0} Pkgs • {trip.charged_weight_kg || 0} Kg
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase text-stone-400">
+                  E-Way Bill &amp; Inv Ref
+                </div>
+                <div className="font-mono text-[11px] font-bold">
+                  EWB: {trip.eway_bill_no || 'Pending'}
+                </div>
+                <div className="font-mono text-[11px] text-stone-600">
+                  Inv: {trip.party_invoice_no || 'On File'}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 pt-3">
+              <div className="flex items-center gap-1.5 text-xs font-bold">
+                <ShieldCheck
+                  className={`h-4 w-4 ${
+                    trip.kyc_complete ? 'text-emerald-600' : 'text-amber-600'
+                  }`}
+                />
+                <span>
+                  10-Point Gate KYC: {trip.kyc_passed_count}/10{' '}
+                  {trip.kyc_complete ? '(Cleared)' : '(In Progress)'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#24211f] px-3.5 py-2 text-xs font-extrabold text-[#f4d06f] hover:bg-stone-800 print:hidden"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                {lang === 'hi' ? 'Print / PDF Save' : 'Print Gate Pass'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sticky Bottom Driver Call / WhatsApp / SOS Bar */}
+      <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-stone-800 bg-[#181614]/95 px-3 py-2.5 backdrop-blur print:hidden">
+        <div className="mx-auto grid max-w-lg grid-cols-3 gap-2">
+          <a
+            href={trip.owner_phone ? `tel:${trip.owner_phone}` : '#'}
+            className="flex items-center justify-center gap-1.5 rounded-xl border border-stone-700 bg-[#24211f] py-2.5 text-xs font-extrabold text-[#f4d06f]"
+          >
+            <Phone className="h-3.5 w-3.5" />
+            {lang === 'hi' ? 'Maalik Call' : 'Call Owner'}
+          </a>
+          <a
+            href={detentionWhatsAppUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-extrabold text-white"
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            WhatsApp
+          </a>
+          <a
+            href={`tel:${dispatchPhone}`}
+            className="flex items-center justify-center gap-1.5 rounded-xl bg-[#e85d3f] py-2.5 text-xs font-extrabold text-white"
+          >
+            <Phone className="h-3.5 w-3.5" /> SOS Dispatch
+          </a>
+        </div>
+      </div>
+
+      <PhotoLightbox
+        src={lightbox?.src || null}
+        label={lightbox?.label || ''}
+        onClose={() => setLightbox(null)}
+      />
+    </div>
+  );
+}
