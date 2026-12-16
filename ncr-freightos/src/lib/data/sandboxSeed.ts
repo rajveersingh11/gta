@@ -3,6 +3,8 @@ import {
   ClientAccountChangeRequest,
   ClientLocation,
   FirmSettings,
+  Fleet,
+  FleetMember,
   HaltingClaim,
   InvoiceDispute,
   KycChecklistState,
@@ -21,6 +23,8 @@ import { hashPassword } from '@/lib/auth/password';
 export interface SandboxDatabase {
   firm_settings: FirmSettings;
   portal_users: PortalUser[];
+  fleets: Fleet[];
+  fleet_members: FleetMember[];
   drivers: PartnerDriver[];
   halting_claims: HaltingClaim[];
   quote_leads: QuoteLead[];
@@ -139,6 +143,7 @@ export function createInitialSandboxDb(): SandboxDatabase {
   const vehicles: Vehicle[] = [
     {
       id: '22222222-2222-4222-8222-222222222201',
+      fleet_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01',
       owner_auth_uid: 'demo-partner-01',
       vehicle_number: 'HR55AB1234',
       vehicle_type: '20ft Closed',
@@ -158,6 +163,7 @@ export function createInitialSandboxDb(): SandboxDatabase {
     },
     {
       id: '22222222-2222-4222-8222-222222222202',
+      fleet_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01',
       owner_auth_uid: 'demo-partner-01',
       vehicle_number: 'UP16DT4490',
       vehicle_type: '14ft Closed',
@@ -177,6 +183,7 @@ export function createInitialSandboxDb(): SandboxDatabase {
     },
     {
       id: '22222222-2222-4222-8222-222222222203',
+      fleet_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02',
       owner_auth_uid: 'demo-partner-02',
       vehicle_number: 'HR38Z9012',
       vehicle_type: '32ft SXL',
@@ -538,8 +545,39 @@ export function createInitialSandboxDb(): SandboxDatabase {
       password_hash: hashPassword('Partner@123'),
       role: 'partner',
       display_name: 'Rakesh Sharma (Sharma Fleet)',
+      fleet_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01',
       owner_pan: vehicles[0].owner_pan,
       owner_phone: vehicles[0].owner_phone,
+      created_at: '2026-12-01T08:10:00.000Z',
+    },
+  ];
+
+  const fleets: Fleet[] = [
+    {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01',
+      name: 'Sharma Fleet Logistics',
+      owner_pan: vehicles[0].owner_pan,
+      owner_phone: vehicles[0].owner_phone,
+      created_at: '2026-12-01T08:00:00.000Z',
+      updated_at: '2026-12-01T08:00:00.000Z',
+    },
+    {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02',
+      name: 'Balaji Roadlines',
+      owner_pan: vehicles[2].owner_pan,
+      owner_phone: vehicles[2].owner_phone,
+      created_at: '2026-12-04T10:00:00.000Z',
+      updated_at: '2026-12-04T10:00:00.000Z',
+    },
+  ];
+
+  const fleet_members: FleetMember[] = [
+    {
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01',
+      fleet_id: fleets[0].id,
+      user_id: portal_users[2].id,
+      member_role: 'OWNER',
+      is_active: true,
       created_at: '2026-12-01T08:10:00.000Z',
     },
   ];
@@ -547,6 +585,7 @@ export function createInitialSandboxDb(): SandboxDatabase {
   const drivers: PartnerDriver[] = [
     {
       id: '88888888-8888-4888-8888-888888888801',
+      fleet_id: fleets[0].id,
       owner_pan: vehicles[0].owner_pan,
       owner_phone: vehicles[0].owner_phone,
       driver_name: 'Ramesh Kumar',
@@ -559,6 +598,7 @@ export function createInitialSandboxDb(): SandboxDatabase {
     },
     {
       id: '88888888-8888-4888-8888-888888888802',
+      fleet_id: fleets[0].id,
       owner_pan: vehicles[0].owner_pan,
       owner_phone: vehicles[0].owner_phone,
       driver_name: 'Vikram Singh',
@@ -574,6 +614,8 @@ export function createInitialSandboxDb(): SandboxDatabase {
   return {
     firm_settings: { ...DEFAULT_FIRM_SETTINGS },
     portal_users,
+    fleets,
+    fleet_members,
     drivers,
     halting_claims: [],
     quote_leads: [

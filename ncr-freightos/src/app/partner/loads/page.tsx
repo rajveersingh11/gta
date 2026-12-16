@@ -14,15 +14,19 @@ export default async function PartnerLoadsPage() {
   }
   const [bundles, vehicles, drivers] = await Promise.all([
     listTripBundles({
+      fleetId: session.fleetId,
       ownerPan: session.ownerPan,
       ownerPhone: session.ownerPhone || session.phone,
       includeUnassigned: true,
     }),
     listVehicles({
+      fleetId: session.fleetId,
       ownerPan: session.ownerPan,
       ownerPhone: session.ownerPhone || session.phone,
     }),
-    session.ownerPan ? listDrivers(session.ownerPan) : Promise.resolve([]),
+    session.fleetId || session.ownerPan
+      ? listDrivers({ fleetId: session.fleetId, ownerPan: session.ownerPan })
+      : Promise.resolve([]),
   ]);
 
   const myVehicles = vehicles;

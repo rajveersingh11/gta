@@ -1,5 +1,5 @@
 -- NCR FreightOS — Supabase pg_cron Schedule Reference
--- Run manually in the Supabase SQL Editor AFTER applying migrations 001–020
+-- Run manually in the Supabase SQL Editor AFTER applying migrations 001–021
 -- and enabling the pg_cron (and optionally pg_net) extensions.
 
 -- 1. Hourly purge of expired/completed trip driver locations and consents

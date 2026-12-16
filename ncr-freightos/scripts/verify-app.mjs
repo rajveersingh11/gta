@@ -1243,6 +1243,97 @@ async function run() {
     assert.equal(healthJson.secret, undefined);
     console.log('✓ Wave D: /api/health readiness probe & headers verified');
 
+    // 14. Wave D2: Normalized fleets & fleet_members cross-tenant isolation
+    const rivalPan = 'ZZZFR9988K';
+    const rivalSignup = await fetchText('/api/auth/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        role: 'partner',
+        displayName: 'Rival Fleet Owner',
+        email: `rival-${TEST_SUFFIX}@fleet.in`,
+        phone: '+919822334455',
+        password: 'Password123',
+        ownerPan: rivalPan,
+        vehicleNumber: `HR26RV${TEST_SUFFIX.slice(0, 4).toUpperCase()}`,
+        vehicleType: '20ft Closed',
+        bankAccountNo: '123456789012',
+        bankIfsc: 'HDFC0001234',
+      }),
+    });
+    assert.equal(rivalSignup.res.status, 201, `Rival partner signup failed: ${rivalSignup.text}`);
+    const rivalJson = JSON.parse(rivalSignup.text);
+    const rivalCookie = extractCookie(rivalSignup.res);
+    assert.ok(rivalJson.session.fleetId, 'Partner signup must assign normalized fleetId');
+    assert.notEqual(
+      rivalJson.session.fleetId,
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01',
+      'Rival fleet must have distinct fleetId from Sharma Fleet'
+    );
+
+    const hijackSignup = await fetchText('/api/auth/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        role: 'partner',
+        displayName: 'Hijacker',
+        email: `hijack-${TEST_SUFFIX}@fleet.in`,
+        phone: '+919822334466',
+        password: 'Password123',
+        ownerPan: 'ABFPS4512K',
+        vehicleNumber: `DL1CHJ${TEST_SUFFIX.slice(0, 4).toUpperCase()}`,
+        vehicleType: '20ft Closed',
+        bankAccountNo: '123456789099',
+        bankIfsc: 'HDFC0001234',
+      }),
+    });
+    assert.equal(hijackSignup.res.status, 409, 'Duplicate ownerPan partner signup must return 409');
+
+    const rivalVehicles = await fetchText('/api/vehicles', {
+      headers: { cookie: rivalCookie },
+    });
+    assert.equal(rivalVehicles.res.status, 200);
+    assert.equal(
+      JSON.parse(rivalVehicles.text).vehicles.some(
+        (v) => v.id === '22222222-2222-4222-8222-222222222201'
+      ),
+      false,
+      'Rival fleet must not see Sharma Fleet vehicles'
+    );
+
+    const rivalDrivers = await fetchText('/api/drivers', {
+      headers: { cookie: rivalCookie },
+    });
+    assert.equal(rivalDrivers.res.status, 200);
+    assert.equal(JSON.parse(rivalDrivers.text).drivers.length, 0);
+
+    const rivalCrossAssign = await fetchText('/api/drivers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: rivalCookie },
+      body: JSON.stringify({
+        driver_name: 'Cross Fleet Test Driver',
+        driver_phone: '+919855667788',
+        driver_dl_no: 'DL0120200011223',
+        assigned_vehicle_id: '22222222-2222-4222-8222-222222222201',
+      }),
+    });
+    assert.equal(rivalCrossAssign.res.status, 403, 'Cross-fleet vehicle assignment must return 403');
+
+    const rivalHalting = await fetchText('/api/halting-claims', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: rivalCookie },
+      body: JSON.stringify({
+        tripId: '33333333-3333-4333-8333-333333333301',
+        days: 1,
+        reason: 'Cross-fleet halting attempt',
+      }),
+    });
+    assert.ok(
+      rivalHalting.res.status === 403 || rivalHalting.res.status === 404,
+      `Expected 403/404 for cross-fleet halting claim, got ${rivalHalting.res.status}`
+    );
+    console.log('✓ Wave D2: Normalized fleets, duplicate-PAN 409 guard & cross-fleet isolation verified');
+
     console.log('\nALL AUTH, STORAGE, HALTING, WEBSITE, AND PORTAL CHECKS PASSED!');
   } finally {
     const storageDir = path.join(process.cwd(), '.data', 'storage');

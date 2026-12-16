@@ -50,12 +50,13 @@ export async function GET(req: Request) {
     if (session.role !== 'admin' && session.role !== 'partner') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
-    if (session.role === 'partner' && !session.ownerPan) {
+    if (session.role === 'partner' && !session.fleetId && !session.ownerPan) {
       return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);
     const tripId = searchParams.get('tripId') || undefined;
     const claims = await listHaltingClaims({
+      fleetId: session.role === 'partner' ? session.fleetId : undefined,
       ownerPan: session.role === 'partner' ? session.ownerPan : undefined,
       tripId,
     });
@@ -93,6 +94,7 @@ export async function POST(req: Request) {
       parsed.data.tripId,
       session.role === 'partner'
         ? {
+            fleetId: session.fleetId,
             ownerPan: session.ownerPan,
             ownerPhone: session.ownerPhone || session.phone,
           }
@@ -125,6 +127,7 @@ export async function POST(req: Request) {
     }
 
     const claim = await createHaltingClaim({
+      fleet_id: bundle.vehicle?.fleet_id || session.fleetId || null,
       trip_id: bundle.trip.id,
       lr_number: bundle.trip.lr_number,
       owner_pan: bundle.vehicle?.owner_pan || session.ownerPan || 'UNKNOWNPAN',

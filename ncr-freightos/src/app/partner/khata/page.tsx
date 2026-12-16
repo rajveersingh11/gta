@@ -9,15 +9,19 @@ export const dynamic = 'force-dynamic';
 
 export default async function PartnerKhataPage() {
   const session = await getServerSession();
-  if (!session || session.role !== 'partner' || !hasPartnerIdentity(session) || !session.ownerPan) {
+  if (!session || session.role !== 'partner' || !hasPartnerIdentity(session)) {
     redirect('/login?portal=partner&next=/partner/khata');
   }
   const [bundles, claims] = await Promise.all([
     listTripBundles({
+      fleetId: session.fleetId,
       ownerPan: session.ownerPan,
       ownerPhone: session.ownerPhone || session.phone,
     }),
-    listHaltingClaims({ ownerPan: session.ownerPan }),
+    listHaltingClaims({
+      fleetId: session.fleetId,
+      ownerPan: session.ownerPan,
+    }),
   ]);
 
   return <PartnerKhataClient bundles={bundles} initialClaims={claims} />;

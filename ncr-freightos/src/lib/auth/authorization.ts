@@ -1,11 +1,14 @@
 import { SessionContext, TripBundle, Vehicle } from '@/types/freight';
 
 export function hasPartnerIdentity(session: SessionContext): boolean {
-  return Boolean(session.ownerPan || session.ownerPhone || session.phone);
+  return Boolean(session.fleetId || session.ownerPan || session.ownerPhone || session.phone);
 }
 
 export function ownsVehicle(session: SessionContext, vehicle: Vehicle | null): boolean {
   if (!vehicle) return false;
+  if (session.fleetId && vehicle.fleet_id) {
+    return session.fleetId === vehicle.fleet_id;
+  }
   return Boolean(
     (session.ownerPan && vehicle.owner_pan === session.ownerPan) ||
       ((session.ownerPhone || session.phone) &&

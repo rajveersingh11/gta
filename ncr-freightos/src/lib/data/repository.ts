@@ -9,6 +9,9 @@ import {
   ClientLocation,
   DriverTripView,
   FirmSettings,
+  Fleet,
+  FleetMember,
+  FleetMemberRole,
   HaltingClaim,
   InvoiceDispute,
   InvoiceDisputeStatus,
@@ -81,6 +84,10 @@ function readSandboxDb(): SandboxDatabase {
       }
       if (!parsed.invoice_disputes) {
         parsed.invoice_disputes = [];
+        writeSandboxDb(parsed);
+      }
+      if (!parsed.fleets || !parsed.fleet_members) {
+        backfillSandboxFleets(parsed);
         writeSandboxDb(parsed);
       }
       return parsed;
@@ -346,6 +353,229 @@ function createConflictError(message: string): Error & { status: number } {
   const err = new Error(message) as Error & { status: number };
   err.status = 409;
   return err;
+}
+
+function backfillSandboxFleets(db: SandboxDatabase): void {
+  const now = new Date().toISOString();
+  const fleets: Fleet[] = Array.isArray(db.fleets) ? [...db.fleets] : [];
+  const members: FleetMember[] = Array.isArray(db.fleet_members)
+    ? [...db.fleet_members]
+    : [];
+
+  const getOrCreateFleet = (
+    panRaw: string | null | undefined,
+    nameRaw: string | null | undefined,
+    phoneRaw: string | null | undefined
+  ): Fleet | null => {
+    const pan = (panRaw || '').trim().toUpperCase();
+    if (pan.length !== 10) return null;
+    let found = fleets.find((f) => f.owner_pan === pan);
+    if (!found) {
+      const id =
+        pan === 'ABFPS4512K'
+          ? 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01'
+          : pan === 'AAKFB2210R'
+            ? 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02'
+            : crypto.randomUUID();
+      found = {
+        id,
+        name: (nameRaw || `Fleet ${pan}`).trim(),
+        owner_pan: pan,
+        owner_phone: phoneRaw || null,
+        created_at: now,
+        updated_at: now,
+      };
+      fleets.push(found);
+    }
+    return found;
+  };
+
+  for (const user of db.portal_users) {
+    if (user.role === 'partner' && !user.fleet_id && user.owner_pan) {
+      const fleet = getOrCreateFleet(user.owner_pan, user.display_name, user.owner_phone || user.phone);
+      if (fleet) user.fleet_id = fleet.id;
+    }
+  }
+
+  for (const vehicle of db.vehicles) {
+    if (!vehicle.fleet_id) {
+      // Preserve seeded Sharma Fleet attachment where demo-partner-01 owns two vehicles under same phone.
+      const matchedOwner =
+        vehicle.owner_auth_uid === 'demo-partner-01'
+          ? fleets.find((f) => f.id === 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01')
+          : null;
+      const fleet =
+        matchedOwner ||
+        getOrCreateFleet(vehicle.owner_pan, vehicle.owner_name, vehicle.owner_phone);
+      if (fleet) vehicle.fleet_id = fleet.id;
+    }
+  }
+
+  for (const driver of db.drivers) {
+    if (!driver.fleet_id) {
+      const fleet = getOrCreateFleet(driver.owner_pan, null, driver.owner_phone);
+      if (fleet) driver.fleet_id = fleet.id;
+    }
+  }
+
+  for (const claim of db.halting_claims) {
+    if (!claim.fleet_id) {
+      const fleet = getOrCreateFleet(claim.owner_pan, null, null);
+      if (fleet) claim.fleet_id = fleet.id;
+    }
+  }
+
+  for (const user of db.portal_users) {
+    if (user.role === 'partner' && user.fleet_id) {
+      const exists = members.some(
+        (m) => m.fleet_id === user.fleet_id && m.user_id === user.id
+      );
+      if (!exists) {
+        members.push({
+          id: crypto.randomUUID(),
+          fleet_id: user.fleet_id,
+          user_id: user.id,
+          member_role: 'OWNER',
+          is_active: user.is_active ?? true,
+          created_at: now,
+        });
+      }
+    }
+  }
+
+  db.fleets = fleets;
+  db.fleet_members = members;
+}
+
+export async function findFleetById(fleetId: string): Promise<Fleet | null> {
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb().fleets.find((f) => f.id === fleetId) || null;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('fleets')
+    .select('*')
+    .eq('id', fleetId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as Fleet | null;
+}
+
+export async function findFleetByOwnerPan(ownerPan: string): Promise<Fleet | null> {
+  const pan = ownerPan.trim().toUpperCase();
+  if (!pan) return null;
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb().fleets.find((f) => f.owner_pan.toUpperCase() === pan) || null;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('fleets')
+    .select('*')
+    .eq('owner_pan', pan)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as Fleet | null;
+}
+
+export async function createFleetRecord(input: {
+  name: string;
+  owner_pan: string;
+  owner_phone?: string | null;
+}): Promise<Fleet> {
+  const pan = input.owner_pan.trim().toUpperCase();
+  const now = new Date().toISOString();
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    if (db.fleets.some((f) => f.owner_pan.toUpperCase() === pan)) {
+      throw createConflictError('A fleet is already registered for this owner PAN.');
+    }
+    const fleet: Fleet = {
+      id: crypto.randomUUID(),
+      name: input.name.trim(),
+      owner_pan: pan,
+      owner_phone: input.owner_phone || null,
+      created_at: now,
+      updated_at: now,
+    };
+    db.fleets.push(fleet);
+    writeSandboxDb(db);
+    return fleet;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('fleets')
+    .insert({
+      name: input.name.trim(),
+      owner_pan: pan,
+      owner_phone: input.owner_phone || null,
+    })
+    .select('*')
+    .single();
+  if (error) {
+    if (error.code === '23505') {
+      throw createConflictError('A fleet is already registered for this owner PAN.');
+    }
+    throw new Error(error.message);
+  }
+  return data as Fleet;
+}
+
+export async function addFleetMember(input: {
+  fleet_id: string;
+  user_id: string;
+  member_role?: FleetMemberRole;
+}): Promise<FleetMember> {
+  const now = new Date().toISOString();
+  const role: FleetMemberRole = input.member_role || 'OWNER';
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const existing = db.fleet_members.find(
+      (m) => m.fleet_id === input.fleet_id && m.user_id === input.user_id
+    );
+    if (existing) return existing;
+    const record: FleetMember = {
+      id: crypto.randomUUID(),
+      fleet_id: input.fleet_id,
+      user_id: input.user_id,
+      member_role: role,
+      is_active: true,
+      created_at: now,
+    };
+    db.fleet_members.push(record);
+    writeSandboxDb(db);
+    return record;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('fleet_members')
+    .upsert(
+      {
+        fleet_id: input.fleet_id,
+        user_id: input.user_id,
+        member_role: role,
+        is_active: true,
+      },
+      { onConflict: 'fleet_id,user_id' }
+    )
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  return data as FleetMember;
+}
+
+export async function isUserActiveFleetMember(
+  userId: string,
+  fleetId: string
+): Promise<boolean> {
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb().fleet_members.some(
+      (m) => m.user_id === userId && m.fleet_id === fleetId && m.is_active
+    );
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('fleet_members')
+    .select('is_active')
+    .eq('user_id', userId)
+    .eq('fleet_id', fleetId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return Boolean(data?.is_active);
 }
 
 export function advanceRecurringRunDate(
@@ -673,12 +903,16 @@ export async function createClientRecord(
 }
 
 export async function listVehicles(filters?: {
+  fleetId?: string;
   ownerPan?: string;
   ownerPhone?: string;
 }): Promise<Vehicle[]> {
   if (!isSupabaseAdminConfigured()) {
     return readSandboxDb().vehicles.filter((vehicle) => {
-      if (!filters?.ownerPan && !filters?.ownerPhone) return true;
+      if (!filters?.fleetId && !filters?.ownerPan && !filters?.ownerPhone) return true;
+      if (filters.fleetId && vehicle.fleet_id) {
+        return vehicle.fleet_id === filters.fleetId;
+      }
       return Boolean(
         (filters.ownerPan && vehicle.owner_pan === filters.ownerPan) ||
           (filters.ownerPhone && vehicle.owner_phone === filters.ownerPhone)
@@ -687,15 +921,29 @@ export async function listVehicles(filters?: {
   }
   const sb = createSupabaseAdminClient();
   const queries = [];
-  if (filters?.ownerPan) {
-    queries.push(
-      sb.from('vehicles').select('*').eq('owner_pan', filters.ownerPan)
-    );
-  }
-  if (filters?.ownerPhone) {
-    queries.push(
-      sb.from('vehicles').select('*').eq('owner_phone', filters.ownerPhone)
-    );
+  if (filters?.fleetId) {
+    queries.push(sb.from('vehicles').select('*').eq('fleet_id', filters.fleetId));
+    if (filters.ownerPan) {
+      queries.push(
+        sb.from('vehicles').select('*').is('fleet_id', null).eq('owner_pan', filters.ownerPan)
+      );
+    }
+    if (filters.ownerPhone) {
+      queries.push(
+        sb.from('vehicles').select('*').is('fleet_id', null).eq('owner_phone', filters.ownerPhone)
+      );
+    }
+  } else {
+    if (filters?.ownerPan) {
+      queries.push(
+        sb.from('vehicles').select('*').eq('owner_pan', filters.ownerPan)
+      );
+    }
+    if (filters?.ownerPhone) {
+      queries.push(
+        sb.from('vehicles').select('*').eq('owner_phone', filters.ownerPhone)
+      );
+    }
   }
   if (queries.length === 0) {
     const { data, error } = await sb
@@ -779,6 +1027,7 @@ async function signTripPhotos(trip: Trip, driverToken?: string): Promise<Trip> {
 
 export async function listTripBundles(filters?: {
   clientId?: string;
+  fleetId?: string;
   ownerPhone?: string;
   ownerPan?: string;
   includeUnassigned?: boolean;
@@ -797,8 +1046,11 @@ export async function listTripBundles(filters?: {
       .filter((b): b is TripBundle => {
         if (!b) return false;
         if (filters?.clientId && b.client.id !== filters.clientId) return false;
-        if (filters?.ownerPan || filters?.ownerPhone) {
+        if (filters?.fleetId || filters?.ownerPan || filters?.ownerPhone) {
           if (!b.vehicle) return filters.includeUnassigned === true;
+          if (filters.fleetId && b.vehicle.fleet_id) {
+            return b.vehicle.fleet_id === filters.fleetId;
+          }
           if (
             !(
               (filters.ownerPan && b.vehicle.owner_pan === filters.ownerPan) ||
@@ -830,21 +1082,29 @@ export async function listTripBundles(filters?: {
     query = query.eq('client_id', filters.clientId);
   }
 
-  if (filters?.ownerPan || filters?.ownerPhone) {
+  if (filters?.fleetId || filters?.ownerPan || filters?.ownerPhone) {
     const vehicleIdSet = new Set<string>();
-    if (filters.ownerPan) {
+    if (filters.fleetId) {
       const { data, error } = await sb
         .from('vehicles')
         .select('id')
-        .eq('owner_pan', filters.ownerPan);
+        .eq('fleet_id', filters.fleetId);
+      if (error) throw new Error(error.message);
+      for (const row of data || []) vehicleIdSet.add(row.id);
+    }
+    if (filters.ownerPan) {
+      const q = filters.fleetId
+        ? sb.from('vehicles').select('id').is('fleet_id', null).eq('owner_pan', filters.ownerPan)
+        : sb.from('vehicles').select('id').eq('owner_pan', filters.ownerPan);
+      const { data, error } = await q;
       if (error) throw new Error(error.message);
       for (const row of data || []) vehicleIdSet.add(row.id);
     }
     if (filters.ownerPhone) {
-      const { data, error } = await sb
-        .from('vehicles')
-        .select('id')
-        .eq('owner_phone', filters.ownerPhone);
+      const q = filters.fleetId
+        ? sb.from('vehicles').select('id').is('fleet_id', null).eq('owner_phone', filters.ownerPhone)
+        : sb.from('vehicles').select('id').eq('owner_phone', filters.ownerPhone);
+      const { data, error } = await q;
       if (error) throw new Error(error.message);
       for (const row of data || []) vehicleIdSet.add(row.id);
     }
@@ -903,6 +1163,7 @@ export async function getTripBundle(
   tripId: string,
   filters?: {
     clientId?: string;
+    fleetId?: string;
     ownerPan?: string;
     ownerPhone?: string;
     includeUnassigned?: boolean;
@@ -1533,7 +1794,7 @@ export async function listPortalUsers(): Promise<Omit<PortalUser, 'password_hash
   const { data, error } = await createSupabaseAdminClient()
     .from('portal_users')
     .select(
-      'id, email, phone, firebase_uid, role, display_name, client_id, owner_pan, owner_phone, is_active, disabled_at, disabled_reason, updated_at, created_at'
+      'id, email, phone, firebase_uid, role, display_name, client_id, fleet_id, owner_pan, owner_phone, is_active, disabled_at, disabled_reason, updated_at, created_at'
     )
     .order('created_at', { ascending: false });
   if (error) throw new Error(error.message);
@@ -1595,7 +1856,7 @@ export async function updatePortalUserAccess(
     .update(updates)
     .eq('id', userId)
     .select(
-      'id, email, phone, firebase_uid, role, display_name, client_id, owner_pan, owner_phone, is_active, disabled_at, disabled_reason, updated_at, created_at'
+      'id, email, phone, firebase_uid, role, display_name, client_id, fleet_id, owner_pan, owner_phone, is_active, disabled_at, disabled_reason, updated_at, created_at'
     )
     .maybeSingle();
   if (error) throw new Error(error.message);
@@ -1603,14 +1864,39 @@ export async function updatePortalUserAccess(
   return data as Omit<PortalUser, 'password_hash'>;
 }
 
-export async function listDrivers(ownerPan?: string): Promise<PartnerDriver[]> {
+export async function listDrivers(filter?: string | { fleetId?: string; ownerPan?: string }): Promise<PartnerDriver[]> {
+  const fleetId = typeof filter === 'object' ? filter?.fleetId : undefined;
+  const ownerPan = typeof filter === 'string' ? filter : filter?.ownerPan;
   if (!isSupabaseAdminConfigured()) {
     const db = readSandboxDb();
-    return ownerPan
-      ? db.drivers.filter((d) => d.owner_pan === ownerPan)
-      : db.drivers;
+    return db.drivers.filter((d) => {
+      if (!fleetId && !ownerPan) return true;
+      if (fleetId && d.fleet_id) return d.fleet_id === fleetId;
+      return Boolean(ownerPan && d.owner_pan === ownerPan);
+    });
   }
   const sb = createSupabaseAdminClient();
+  if (fleetId) {
+    const { data, error } = await sb
+      .from('drivers')
+      .select('*')
+      .eq('fleet_id', fleetId)
+      .order('created_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    if (!ownerPan) return (data || []) as PartnerDriver[];
+    const { data: legacy, error: legacyErr } = await sb
+      .from('drivers')
+      .select('*')
+      .is('fleet_id', null)
+      .eq('owner_pan', ownerPan)
+      .order('created_at', { ascending: false });
+    if (legacyErr) throw new Error(legacyErr.message);
+    const byId = new Map<string, PartnerDriver>();
+    for (const row of [...(data || []), ...(legacy || [])]) {
+      byId.set(row.id, row as PartnerDriver);
+    }
+    return [...byId.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
   let query = sb.from('drivers').select('*').order('created_at', { ascending: false });
   if (ownerPan) {
     query = query.eq('owner_pan', ownerPan);
@@ -1692,6 +1978,7 @@ export async function findPortalUserByPhone(
 }
 
 export async function listHaltingClaims(filters?: {
+  fleetId?: string;
   ownerPan?: string;
   tripId?: string;
 }): Promise<HaltingClaim[]> {
@@ -1699,13 +1986,39 @@ export async function listHaltingClaims(filters?: {
     const db = readSandboxDb();
     return db.halting_claims
       .filter((c) => {
-        if (filters?.ownerPan && c.owner_pan !== filters.ownerPan) return false;
         if (filters?.tripId && c.trip_id !== filters.tripId) return false;
-        return true;
+        if (!filters?.fleetId && !filters?.ownerPan) return true;
+        if (filters.fleetId && c.fleet_id) return c.fleet_id === filters.fleetId;
+        return Boolean(filters.ownerPan && c.owner_pan === filters.ownerPan);
       })
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
   }
   const sb = createSupabaseAdminClient();
+  if (filters?.fleetId) {
+    let q = sb
+      .from('halting_claims')
+      .select('*')
+      .eq('fleet_id', filters.fleetId)
+      .order('created_at', { ascending: false });
+    if (filters.tripId) q = q.eq('trip_id', filters.tripId);
+    const { data, error } = await q;
+    if (error) throw new Error(error.message);
+    if (!filters.ownerPan) return (data || []) as HaltingClaim[];
+    let legacyQ = sb
+      .from('halting_claims')
+      .select('*')
+      .is('fleet_id', null)
+      .eq('owner_pan', filters.ownerPan)
+      .order('created_at', { ascending: false });
+    if (filters.tripId) legacyQ = legacyQ.eq('trip_id', filters.tripId);
+    const { data: legacy, error: legacyErr } = await legacyQ;
+    if (legacyErr) throw new Error(legacyErr.message);
+    const byId = new Map<string, HaltingClaim>();
+    for (const row of [...(data || []), ...(legacy || [])]) {
+      byId.set(row.id, row as HaltingClaim);
+    }
+    return [...byId.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
   let query = sb
     .from('halting_claims')
     .select('*')
@@ -1718,6 +2031,7 @@ export async function listHaltingClaims(filters?: {
 }
 
 export async function createHaltingClaim(input: {
+  fleet_id?: string | null;
   trip_id: string;
   lr_number: string;
   owner_pan: string;
@@ -1731,6 +2045,7 @@ export async function createHaltingClaim(input: {
     const db = readSandboxDb();
     const record: HaltingClaim = {
       id: crypto.randomUUID(),
+      fleet_id: input.fleet_id || null,
       trip_id: input.trip_id,
       lr_number: input.lr_number,
       owner_pan: input.owner_pan,
@@ -1750,6 +2065,7 @@ export async function createHaltingClaim(input: {
   const { data, error } = await sb
     .from('halting_claims')
     .insert({
+      fleet_id: input.fleet_id || null,
       trip_id: input.trip_id,
       lr_number: input.lr_number,
       owner_pan: input.owner_pan,

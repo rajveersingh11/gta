@@ -14,10 +14,13 @@ export default async function PartnerTripsPage() {
   }
   const [bundles, drivers] = await Promise.all([
     listTripBundles({
+      fleetId: session.fleetId,
       ownerPan: session.ownerPan,
       ownerPhone: session.ownerPhone || session.phone,
     }),
-    session.ownerPan ? listDrivers(session.ownerPan) : Promise.resolve([]),
+    session.fleetId || session.ownerPan
+      ? listDrivers({ fleetId: session.fleetId, ownerPan: session.ownerPan })
+      : Promise.resolve([]),
   ]);
   const myTrips = bundles.filter((b) => Boolean(b.trip.vehicle_id));
 

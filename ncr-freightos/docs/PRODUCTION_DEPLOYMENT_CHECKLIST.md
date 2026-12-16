@@ -37,6 +37,7 @@
 - Apply `supabase/migrations/018_eta_metadata_and_account_change_fixes.sql`.
 - Apply `supabase/migrations/019_recurring_bookings_and_location_defaults.sql`.
 - Apply `supabase/migrations/020_invoice_disputes.sql`.
+- Apply `supabase/migrations/021_fleets_and_members.sql` (normalized `fleets` + `fleet_members` tables with idempotent backfill).
 - Run `npm run verify:migrations` before applying SQL changes to verify sequential numbering, RLS, and `anon`/`authenticated` revokes.
 - Review and schedule jobs from `supabase/cron-schedule.sql` (`pg_cron`, optional `pg_net`).
 - Verify client account and invoice changes remain pending until an administrator approves them; invoice changes must update only the selected client-owned trip and reject duplicate invoice numbers.
@@ -91,14 +92,14 @@
 ### Rollout Gates (Go / No-Go)
 
 - [ ] `CI / verify` green on release commit and branch protection enabled on `main`.
-- [ ] Migrations `001`–`020` applied and verified in staging Supabase (confirm `pgcrypto` enabled for migration `013` and `claim_trip_notifications` / `purge_*` RPC permissions).
+- [ ] Migrations `001`–`021` applied and verified in staging Supabase (confirm `pgcrypto` enabled for migration `013` and `claim_trip_notifications` / `purge_*` RPC permissions).
 - [ ] `npm run check:production-env` passes against production environment values.
 - [ ] Owner sign-off on backup/restore drill below and alert routing owner assigned.
 
 ### Rollback Procedure
 
 - **App rollback:** Redeploy the recorded previous known-good commit SHA and rerun post-deploy checks below.
-- **Database rollback:** Take a pre-migration Supabase snapshot before applying migrations. Prefer forward-fix migrations for additive schema changes (`002`–`020`); only restore from snapshot when a breaking migration fails before accepting new writes.
+- **Database rollback:** Take a pre-migration Supabase snapshot before applying migrations. Prefer forward-fix migrations for additive schema changes (`002`–`021`); only restore from snapshot when a breaking migration fails before accepting new writes.
 - **Emergency payout halt:** Disable `CASHFREE_PAYOUT_CLIENT_ID`/`SECRET` or halt writes; payouts fail closed (`503`) in production without simulating UTRs.
 
 ### Backup, Recovery & Ownership Sign-Off

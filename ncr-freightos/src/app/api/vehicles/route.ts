@@ -45,6 +45,7 @@ export async function GET() {
         return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
       }
       const vehicles = await listVehicles({
+        fleetId: session.fleetId,
         ownerPan: session.ownerPan,
         ownerPhone: session.ownerPhone || session.phone,
       });
@@ -74,7 +75,7 @@ export async function POST(req: Request) {
     }
     const limited = await enforceApiRateLimit(req, 'vehicles-create', session.uid, 30, 900);
     if (limited) return limited;
-    if (session.role === 'partner' && !session.ownerPan) {
+    if (session.role === 'partner' && !session.fleetId && !session.ownerPan) {
       return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
     }
     const raw = await req.json();
@@ -87,11 +88,12 @@ export async function POST(req: Request) {
     }
 
     const ownerPan = parsed.data.owner_pan.toUpperCase();
-    if (session.role === 'partner' && ownerPan !== session.ownerPan) {
+    if (session.role === 'partner' && session.ownerPan && ownerPan !== session.ownerPan) {
       return NextResponse.json({ error: 'Cannot register a vehicle for another fleet.' }, { status: 403 });
     }
     const created = await createVehicleRecord({
       ...parsed.data,
+      fleet_id: session.role === 'partner' ? session.fleetId || null : null,
       vehicle_number: parsed.data.vehicle_number.toUpperCase().replace(/\s+/g, ''),
       owner_pan: ownerPan,
       owner_phone:

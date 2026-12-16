@@ -28,11 +28,13 @@ export async function GET() {
     if (session.role !== 'admin' && session.role !== 'partner') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
-    if (session.role === 'partner' && !session.ownerPan) {
+    if (session.role === 'partner' && !session.fleetId && !session.ownerPan) {
       return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
     }
     const drivers = await listDrivers(
-      session.role === 'partner' ? session.ownerPan : undefined
+      session.role === 'partner'
+        ? { fleetId: session.fleetId, ownerPan: session.ownerPan }
+        : undefined
     );
     return NextResponse.json({ drivers });
   } catch (err) {
@@ -54,7 +56,7 @@ export async function POST(req: Request) {
     }
     const limited = await enforceApiRateLimit(req, 'drivers-create', session.uid, 30, 900);
     if (limited) return limited;
-    if (session.role === 'partner' && !session.ownerPan) {
+    if (session.role === 'partner' && !session.fleetId && !session.ownerPan) {
       return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
     }
 
@@ -79,6 +81,7 @@ export async function POST(req: Request) {
     const fleetVehicles =
       session.role === 'partner'
         ? await listVehicles({
+            fleetId: session.fleetId,
             ownerPan: session.ownerPan,
             ownerPhone: session.ownerPhone || session.phone,
           })
@@ -98,6 +101,7 @@ export async function POST(req: Request) {
         ? session.ownerPhone || session.phone || null
         : fleetVehicles.find((vehicle) => vehicle.owner_pan === ownerPan)?.owner_phone || null;
     const created = await createDriverRecord({
+      fleet_id: session.role === 'partner' ? session.fleetId || null : fleetVehicles[0]?.fleet_id || null,
       owner_pan: ownerPan.toUpperCase(),
       owner_phone: ownerPhone,
       driver_name: parsed.data.driver_name.trim(),

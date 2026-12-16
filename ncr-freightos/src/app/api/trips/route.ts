@@ -80,6 +80,7 @@ export async function GET(req: Request) {
       }
       const partnerBundles = (
         await listTripBundles({
+          fleetId: session.fleetId,
           ownerPan: session.ownerPan,
           ownerPhone: session.ownerPhone || session.phone,
           includeUnassigned: true,

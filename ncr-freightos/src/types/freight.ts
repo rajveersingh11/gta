@@ -153,8 +153,29 @@ export interface InvoiceDispute {
   resolved_at?: string | null;
 }
 
+export type FleetMemberRole = 'OWNER' | 'DISPATCHER' | 'VIEWER';
+
+export interface Fleet {
+  id: string;
+  name: string;
+  owner_pan: string;
+  owner_phone?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FleetMember {
+  id: string;
+  fleet_id: string;
+  user_id: string;
+  member_role: FleetMemberRole;
+  is_active: boolean;
+  created_at: string;
+}
+
 export interface Vehicle {
   id: string;
+  fleet_id?: string | null;
   owner_auth_uid?: string | null;
   vehicle_number: string;
   vehicle_type: VehicleType;
@@ -341,6 +362,7 @@ export interface SessionContext {
   email?: string;
   phone?: string;
   clientId?: string;
+  fleetId?: string;
   ownerPan?: string;
   ownerPhone?: string;
   driverTripId?: string;
@@ -349,6 +371,7 @@ export interface SessionContext {
 
 export interface PartnerDriver {
   id: string;
+  fleet_id?: string | null;
   owner_pan: string;
   owner_phone?: string | null;
   driver_name: string;
@@ -362,6 +385,7 @@ export interface PartnerDriver {
 
 export interface HaltingClaim {
   id: string;
+  fleet_id?: string | null;
   trip_id: string;
   lr_number: string;
   owner_pan: string;
@@ -418,6 +442,7 @@ export interface PortalUser {
   role: Exclude<UserRole, 'driver'>;
   display_name: string;
   client_id?: string | null;
+  fleet_id?: string | null;
   owner_pan?: string | null;
   owner_phone?: string | null;
   is_active?: boolean;

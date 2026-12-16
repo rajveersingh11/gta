@@ -6,7 +6,10 @@ import {
   createSupabaseAdminClient,
   isSupabaseAdminConfigured,
 } from '@/lib/supabase/server';
-import { findPortalUserById } from '@/lib/data/repository';
+import {
+  findPortalUserById,
+  isUserActiveFleetMember,
+} from '@/lib/data/repository';
 
 const SESSION_COOKIE_NAME = 'ncr_freightos_session';
 const DEFAULT_DEV_SECRET = 'ncr-freightos-local-sandbox-only';
@@ -90,8 +93,13 @@ async function isPortalUserStillAuthorized(
   if (user.is_active === false) return false;
   if (user.role !== session.role) return false;
   if ((user.client_id || undefined) !== session.clientId) return false;
+  if ((user.fleet_id || undefined) !== session.fleetId) return false;
   if ((user.owner_pan || undefined) !== session.ownerPan) return false;
   if ((user.owner_phone || undefined) !== session.ownerPhone) return false;
+  if (session.role === 'partner' && session.fleetId) {
+    const activeMember = await isUserActiveFleetMember(user.id, session.fleetId);
+    if (!activeMember) return false;
+  }
   return true;
 }
 
@@ -280,6 +288,7 @@ export function buildDemoSession(
       displayName: 'Rakesh Sharma (Sharma Fleet)',
       email: 'partner@sharmafleet.in',
       phone: '+919811002233',
+      fleetId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01',
       ownerPan: 'ABFPS4512K',
       ownerPhone: '+919811002233',
       isDemo: true,

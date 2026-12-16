@@ -71,6 +71,7 @@ export async function GET(
         ? { clientId: session.clientId }
         : session.role === 'partner'
           ? {
+              fleetId: session.fleetId,
               ownerPan: session.ownerPan,
               ownerPhone: session.ownerPhone || session.phone,
             }
@@ -295,11 +296,13 @@ export async function PATCH(
         }
         const [existing, fleetVehicles] = await Promise.all([
           getTripBundle(tripId, {
+            fleetId: session.fleetId,
             ownerPan: session.ownerPan,
             ownerPhone: session.ownerPhone || session.phone,
             includeUnassigned: true,
           }),
           listVehicles({
+            fleetId: session.fleetId,
             ownerPan: session.ownerPan,
             ownerPhone: session.ownerPhone || session.phone,
           }),
@@ -310,10 +313,13 @@ export async function PATCH(
         if (!fleetVehicles.some((vehicle) => vehicle.id === body.vehicle_id)) {
           return NextResponse.json({ error: 'Vehicle does not belong to this fleet.' }, { status: 403 });
         }
-        if (!session.ownerPan) {
+        if (!session.fleetId && !session.ownerPan) {
           return NextResponse.json({ error: 'Partner account is missing its fleet identifier.' }, { status: 403 });
         }
-        const fleetDrivers = await listDrivers(session.ownerPan);
+        const fleetDrivers = await listDrivers({
+          fleetId: session.fleetId,
+          ownerPan: session.ownerPan,
+        });
         if (
           !fleetDrivers.some(
             (driver) =>
@@ -366,6 +372,7 @@ export async function PATCH(
       }
       if (session.role === 'partner') {
         const existing = await getTripBundle(tripId, {
+          fleetId: session.fleetId,
           ownerPan: session.ownerPan,
           ownerPhone: session.ownerPhone || session.phone,
         });
@@ -379,10 +386,13 @@ export async function PATCH(
             { status: 403 }
           );
         }
-        if (!session.ownerPan) {
+        if (!session.fleetId && !session.ownerPan) {
           return NextResponse.json({ error: 'Partner account is missing its fleet identifier.' }, { status: 403 });
         }
-        const drivers = await listDrivers(session.ownerPan);
+        const drivers = await listDrivers({
+          fleetId: session.fleetId,
+          ownerPan: session.ownerPan,
+        });
         if (
           !drivers.some(
             (driver) =>

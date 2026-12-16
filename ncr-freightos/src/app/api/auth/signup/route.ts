@@ -12,9 +12,12 @@ import {
   safeEqualString,
 } from '@/lib/auth/security';
 import {
+  addFleetMember,
   createClientRecord,
+  createFleetRecord,
   createPortalUser,
   createVehicleRecord,
+  findFleetByOwnerPan,
   findPortalUserByEmail,
 } from '@/lib/data/repository';
 import { SessionContext } from '@/types/freight';
@@ -226,7 +229,26 @@ export async function POST(req: Request) {
     }
 
     const ownerPhone = d.phone || '+919999999999';
+    const existingFleet = await findFleetByOwnerPan(ownerPan);
+    if (existingFleet) {
+      await recordAuthEvent(req, 'SIGNUP', 'FAILURE', d.email);
+      return NextResponse.json(
+        {
+          error:
+            'A fleet account is already registered for this PAN. Ask your fleet owner or Admin Dispatch to grant access.',
+        },
+        { status: 409 }
+      );
+    }
+
+    const fleet = await createFleetRecord({
+      name: `${d.displayName} Fleet`,
+      owner_pan: ownerPan,
+      owner_phone: ownerPhone,
+    });
+
     const vehicle = await createVehicleRecord({
+      fleet_id: fleet.id,
       owner_auth_uid: firebaseUid,
       vehicle_number: vehicleNumber,
       vehicle_type: d.vehicleType || '20ft Closed',
@@ -248,8 +270,15 @@ export async function POST(req: Request) {
       firebase_uid: firebaseUid,
       role: 'partner',
       display_name: d.displayName,
+      fleet_id: fleet.id,
       owner_pan: ownerPan,
       owner_phone: ownerPhone,
+    });
+
+    await addFleetMember({
+      fleet_id: fleet.id,
+      user_id: user.id,
+      member_role: 'OWNER',
     });
 
     const session: SessionContext = {
@@ -258,6 +287,7 @@ export async function POST(req: Request) {
       displayName: user.display_name,
       email: user.email,
       phone: ownerPhone,
+      fleetId: fleet.id,
       ownerPan,
       ownerPhone,
       isDemo: false,
