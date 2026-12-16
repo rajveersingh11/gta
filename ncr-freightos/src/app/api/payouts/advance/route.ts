@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth/session';
+import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getTripBundle, recordPaymentEvent } from '@/lib/data/repository';
 import { triggerCashfreeImpsTransfer } from '@/lib/cashfree/payouts';
 
@@ -96,6 +97,16 @@ export async function POST(req: Request) {
         transferId,
         adminCreditOverride: creditOverrideActive,
       });
+      await recordOperationalAudit(req, session, {
+        action: 'PAYOUT_ADVANCE_RECORDED',
+        entityType: 'trip',
+        entityId: trip.id,
+        details: {
+          amount: advanceAmount,
+          rail: 'MANUAL_NEFT_IMPS',
+          creditOverride: creditOverrideActive,
+        },
+      });
       return NextResponse.json({
         ok: true,
         mode: 'MANUAL_NEFT_IMPS',
@@ -137,6 +148,16 @@ export async function POST(req: Request) {
       transferId: cfResult.transferId,
       rawPayload: cfResult.raw,
       adminCreditOverride: creditOverrideActive,
+    });
+    await recordOperationalAudit(req, session, {
+      action: 'PAYOUT_ADVANCE_RECORDED',
+      entityType: 'trip',
+      entityId: trip.id,
+      details: {
+        amount: advanceAmount,
+        rail: 'CASHFREE_IMPS',
+        creditOverride: creditOverrideActive,
+      },
     });
 
     return NextResponse.json({

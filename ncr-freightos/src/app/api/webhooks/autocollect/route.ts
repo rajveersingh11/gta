@@ -8,8 +8,14 @@ export async function POST(req: Request) {
     const signature = req.headers.get('x-webhook-signature');
     const timestamp = req.headers.get('x-webhook-timestamp');
 
-    // Enforce HMAC verification whenever CASHFREE_WEBHOOK_SECRET is configured
-    if (process.env.CASHFREE_WEBHOOK_SECRET) {
+    const webhookSecret = process.env.CASHFREE_WEBHOOK_SECRET;
+    if (process.env.NODE_ENV === 'production' && !webhookSecret) {
+      return NextResponse.json(
+        { error: 'Cashfree webhook verification is not configured.' },
+        { status: 503 }
+      );
+    }
+    if (webhookSecret) {
       const valid = verifyCashfreeWebhookSignature(rawBody, timestamp, signature);
       if (!valid) {
         return NextResponse.json(

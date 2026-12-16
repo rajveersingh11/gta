@@ -1,10 +1,14 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 export function isSupabaseAdminConfigured(): boolean {
-  return Boolean(
+  const configured = Boolean(
     process.env.NEXT_PUBLIC_SUPABASE_URL &&
       process.env.SUPABASE_SERVICE_ROLE_KEY
   );
+  if (process.env.NODE_ENV === 'production' && !configured) {
+    throw new Error('Supabase Service Role env vars are required in production.');
+  }
+  return configured;
 }
 
 export function createSupabaseAdminClient(): SupabaseClient {

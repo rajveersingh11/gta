@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
-  SESSION_COOKIE,
-  signSessionToken,
+  createSessionToken,
+  setSessionCookie,
   verifyFirebaseIdToken,
 } from '@/lib/auth/session';
 import { verifyPassword } from '@/lib/auth/password';
+import { consumeAuthRateLimit, recordAuthEvent } from '@/lib/auth/security';
 import {
   findPortalUserByEmail,
   findPortalUserByFirebase,
@@ -27,6 +28,14 @@ const loginSchema = z.object({
 
 export async function POST(req: Request) {
   try {
+    if (!(await consumeAuthRateLimit(req, 'login-ip', '*', 30, 900))) {
+      await recordAuthEvent(req, 'LOGIN', 'THROTTLED', 'ip-limit');
+      return NextResponse.json(
+        { error: 'Too many login attempts. Try again later.' },
+        { status: 429, headers: { 'Retry-After': '900' } }
+      );
+    }
+
     const raw = await req.json();
     const parsed = loginSchema.safeParse(raw);
     if (!parsed.success) {
@@ -37,11 +46,30 @@ export async function POST(req: Request) {
     }
 
     const { email, password, phone, sandboxOtp, idToken, portalRole } = parsed.data;
+    const loginIdentifier = email || phone || 'firebase-token';
+    if (
+      !(await consumeAuthRateLimit(
+        req,
+        'login-identity',
+        loginIdentifier,
+        8,
+        900,
+        false
+      ))
+    ) {
+      await recordAuthEvent(req, 'LOGIN', 'THROTTLED', loginIdentifier);
+      return NextResponse.json(
+        { error: 'Too many login attempts for this account. Try again later.' },
+        { status: 429, headers: { 'Retry-After': '900' } }
+      );
+    }
+
     let session: SessionContext | null = null;
 
     if (idToken) {
       const verified = await verifyFirebaseIdToken(idToken);
       if (!verified) {
+        await recordAuthEvent(req, 'LOGIN', 'FAILURE', 'firebase-token');
         return NextResponse.json(
           { error: 'Invalid Firebase token.' },
           { status: 401 }
@@ -88,11 +116,14 @@ export async function POST(req: Request) {
             v.owner_auth_uid === verified.uid ||
             (verified.phone_number && v.owner_phone === verified.phone_number)
         );
-        const resolvedRole = matchedClient
-          ? 'client'
-          : matchedVehicle
-            ? 'partner'
-            : portalRole || 'client';
+        if (!matchedClient && !matchedVehicle) {
+          await recordAuthEvent(req, 'LOGIN', 'FAILURE', verified.email || verified.phone_number || 'firebase-user');
+          return NextResponse.json(
+            { error: 'This account is not linked to a client or partner portal.' },
+            { status: 403 }
+          );
+        }
+        const resolvedRole = matchedClient ? 'client' : 'partner';
 
         session = {
           role: resolvedRole,
@@ -106,8 +137,20 @@ export async function POST(req: Request) {
         };
       }
     } else if (email && password) {
+      if (
+        process.env.NODE_ENV === 'production' &&
+        (process.env.ENABLE_DEMO_AUTH !== 'true') &&
+        ['client@apexauto.in', 'partner@sharmafleet.in', 'admin@ncrfreightos.in'].includes(email.toLowerCase())
+      ) {
+        await recordAuthEvent(req, 'LOGIN', 'FAILURE', email);
+        return NextResponse.json(
+          { error: 'Demo accounts are disabled in production.' },
+          { status: 403 }
+        );
+      }
       const user = await findPortalUserByEmail(email);
       if (!user || !user.password_hash || !verifyPassword(password, user.password_hash)) {
+        await recordAuthEvent(req, 'LOGIN', 'FAILURE', email);
         return NextResponse.json(
           { error: 'Invalid email or password.' },
           { status: 401 }
@@ -115,6 +158,7 @@ export async function POST(req: Request) {
       }
 
       if (portalRole && user.role !== portalRole) {
+        await recordAuthEvent(req, 'LOGIN', 'FAILURE', email);
         return NextResponse.json(
           {
             error: `This account belongs to the "${user.role}" portal. Switch to the ${user.role} tab to sign in.`,
@@ -135,6 +179,13 @@ export async function POST(req: Request) {
         isDemo: false,
       };
     } else if (phone && sandboxOtp) {
+      if (process.env.NODE_ENV === 'production') {
+        await recordAuthEvent(req, 'LOGIN', 'FAILURE', phone);
+        return NextResponse.json(
+          { error: 'Sandbox OTP authentication is disabled in production.' },
+          { status: 403 }
+        );
+      }
       if (isFirebaseConfigured()) {
         return NextResponse.json(
           { error: 'Use Firebase Phone OTP verification when Firebase Auth is active.' },
@@ -142,6 +193,7 @@ export async function POST(req: Request) {
         );
       }
       if (sandboxOtp.trim() !== '123456') {
+        await recordAuthEvent(req, 'LOGIN', 'FAILURE', phone);
         return NextResponse.json(
           { error: 'Invalid Sandbox OTP. Use 123456.' },
           { status: 401 }
@@ -149,6 +201,7 @@ export async function POST(req: Request) {
       }
       const user = await findPortalUserByPhone(phone, portalRole);
       if (!user) {
+        await recordAuthEvent(req, 'LOGIN', 'FAILURE', phone);
         return NextResponse.json(
           {
             error: `No ${portalRole || ''} account registered for this mobile number.`,
@@ -174,14 +227,10 @@ export async function POST(req: Request) {
       );
     }
 
-    const token = signSessionToken(session);
+    const token = await createSessionToken(session);
+    await recordAuthEvent(req, 'LOGIN', 'SUCCESS', loginIdentifier, session);
     const res = NextResponse.json({ session });
-    res.cookies.set(SESSION_COOKIE, token, {
-      httpOnly: true,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 7,
-    });
+    setSessionCookie(res, token);
     return res;
   } catch (err) {
     return NextResponse.json(

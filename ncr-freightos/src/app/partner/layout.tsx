@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Truck } from 'lucide-react';
 import { getServerSession } from '@/lib/auth/session';
+import { hasPartnerIdentity } from '@/lib/auth/authorization';
 import { RoleSwitcherBanner } from '@/components/ui/RoleSwitcherBanner';
 import { NavItem, PartnerNav } from '@/components/ui/NavLinks';
 
@@ -14,7 +15,11 @@ export default async function PartnerLayout({
   children: React.ReactNode;
 }) {
   const session = await getServerSession();
-  if (!session || session.role !== 'partner') {
+  if (
+    !session ||
+    session.role !== 'partner' ||
+    !hasPartnerIdentity(session)
+  ) {
     redirect('/login?portal=partner&next=/partner/loads');
   }
 

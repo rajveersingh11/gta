@@ -69,6 +69,46 @@ export interface Client {
   created_at: string;
 }
 
+export type ClientAccountChangeFields = Pick<
+  Client,
+  | 'company_name'
+  | 'billing_address'
+  | 'dispatch_contact'
+  | 'dispatch_whatsapp'
+  | 'accounts_email'
+>;
+
+export type ClientInvoiceChangeFields = Pick<
+  TripFinancials,
+  'invoice_no' | 'invoice_date' | 'due_date'
+>;
+
+export interface ClientAccountChangeRequest {
+  id: string;
+  client_id: string;
+  trip_id: string | null;
+  request_type: 'ACCOUNT_UPDATE' | 'INVOICE_UPDATE';
+  created_by: string;
+  requested_changes: Partial<ClientAccountChangeFields & ClientInvoiceChangeFields>;
+  reason: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  review_note: string | null;
+  reviewed_by: string | null;
+  created_at: string;
+  reviewed_at: string | null;
+}
+
+export interface ClientLocation {
+  id: string;
+  client_id: string;
+  name: string;
+  address: string;
+  city: string;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  created_at: string;
+}
+
 export interface Vehicle {
   id: string;
   owner_auth_uid?: string | null;
@@ -115,6 +155,7 @@ export interface Trip {
   lr_number: string;
   trip_date: string;
   client_id: string;
+  shipper_location_id?: string | null;
   vehicle_id?: string | null;
   driver_name: string;
   driver_phone: string;
@@ -144,8 +185,14 @@ export interface Trip {
   seal_photo_url?: string | null;
   pod_photo_url?: string | null;
   reported_at?: string | null;
+  expected_delivery_at?: string | null;
   unloaded_at?: string | null;
+  departed_at?: string | null;
   pod_status: PodStatus;
+  cancellation_status?: 'ACTIVE' | 'PENDING' | 'CANCELLED';
+  cancelled_at?: string | null;
+  cancelled_by?: string | null;
+  cancellation_reason?: string | null;
   created_at: string;
 }
 
@@ -226,6 +273,7 @@ export interface DriverTripView {
   kyc_complete: boolean;
   kyc_passed_count: number;
   reported_at?: string | null;
+  expected_delivery_at?: string | null;
   unloaded_at?: string | null;
   firm_trade_name?: string;
   firm_gstin?: string;
@@ -300,6 +348,7 @@ export interface PublicTrackStatus {
   bolt_seal_number?: string | null;
   pod_status: PodStatus;
   reported_at?: string | null;
+  expected_delivery_at?: string | null;
   unloaded_at?: string | null;
 }
 

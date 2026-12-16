@@ -1,9 +1,13 @@
 import { NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
 import {
   buildDemoSession,
+  clearSessionCookie,
+  createSessionToken,
   getServerSession,
   SESSION_COOKIE,
-  signSessionToken,
+  revokeSessionToken,
+  setSessionCookie,
   verifyFirebaseIdToken,
 } from '@/lib/auth/session';
 import { isFirebaseConfigured } from '@/lib/firebase/auth';
@@ -13,6 +17,7 @@ import {
   listVehicles,
 } from '@/lib/data/repository';
 import { UserRole } from '@/types/freight';
+import { consumeAuthRateLimit, recordAuthEvent } from '@/lib/auth/security';
 
 export async function GET() {
   const session = await getServerSession();
@@ -24,6 +29,14 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
+    if (!(await consumeAuthRateLimit(req, 'session-ip', '*', 30, 900))) {
+      await recordAuthEvent(req, 'SESSION_CREATE', 'THROTTLED', 'ip-limit');
+      return NextResponse.json(
+        { error: 'Too many authentication attempts. Try again later.' },
+        { status: 429, headers: { 'Retry-After': '900' } }
+      );
+    }
+
     const body = (await req.json()) as {
       idToken?: string;
       demoRole?: UserRole;
@@ -76,9 +89,19 @@ export async function POST(req: Request) {
             (verified.phone_number && v.owner_phone === verified.phone_number)
         );
 
-        let role: UserRole = 'admin';
-        if (matchedClient) role = 'client';
-        else if (matchedVehicle) role = 'partner';
+        if (!matchedClient && !matchedVehicle) {
+          await recordAuthEvent(
+            req,
+            'SESSION_CREATE',
+            'FAILURE',
+            verified.email || verified.phone_number || 'firebase-user'
+          );
+          return NextResponse.json(
+            { error: 'This account is not linked to a client or partner portal.' },
+            { status: 403 }
+          );
+        }
+        const role: UserRole = matchedClient ? 'client' : 'partner';
 
         session = {
           role,
@@ -92,9 +115,9 @@ export async function POST(req: Request) {
         };
       }
     } else if (body.demoRole) {
-      if (isFirebaseConfigured()) {
+      if (process.env.NODE_ENV === 'production' || process.env.ENABLE_DEMO_AUTH !== 'true') {
         return NextResponse.json(
-          { error: 'Demo role switching is disabled when Firebase Auth is active.' },
+          { error: 'Demo role switching is disabled in this environment.' },
           { status: 403 }
         );
       }
@@ -110,14 +133,16 @@ export async function POST(req: Request) {
       );
     }
 
-    const token = signSessionToken(session);
+    const token = await createSessionToken(session);
+    await recordAuthEvent(
+      req,
+      'SESSION_CREATE',
+      'SUCCESS',
+      session.email || session.phone || 'firebase-user',
+      session
+    );
     const res = NextResponse.json({ session });
-    res.cookies.set(SESSION_COOKIE, token, {
-      httpOnly: true,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 7,
-    });
+    setSessionCookie(res, token);
     return res;
   } catch (err) {
     return NextResponse.json(
@@ -128,7 +153,9 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE() {
+  const cookieStore = await cookies();
+  await revokeSessionToken(cookieStore.get(SESSION_COOKIE)?.value);
   const res = NextResponse.json({ ok: true });
-  res.cookies.delete(SESSION_COOKIE);
+  clearSessionCookie(res);
   return res;
 }

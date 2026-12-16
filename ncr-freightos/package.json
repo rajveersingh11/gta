@@ -5,10 +5,19 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "prestart": "node scripts/check-production-env.mjs",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "check:production-env": "node scripts/check-production-env.mjs",
+    "verify:config": "node scripts/verify-production-env.mjs",
+    "verify:app": "node scripts/verify-app.mjs",
+    "media:generate": "node scripts/generate-flow-assets.mjs",
+    "media:optimize": "node scripts/optimize-flow-videos.mjs",
+    "verify:media": "node scripts/verify-media-ui.mjs",
+    "smoke:browser": "node scripts/smoke-browser.mjs"
   },
   "dependencies": {
+    "@google/genai": "^3.9.0",
     "@react-pdf/renderer": "^4.9.2",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
@@ -27,6 +36,7 @@
     "@types/react-dom": "^19",
     "eslint": "^10",
     "eslint-config-next": "16.5.1",
+    "playwright-core": "^1.66.0",
     "tailwindcss": "4.3.3",
     "typescript": "^5"
   }

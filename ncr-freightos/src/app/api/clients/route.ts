@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getServerSession } from '@/lib/auth/session';
-import { createClientRecord, listClients } from '@/lib/data/repository';
+import { recordOperationalAudit } from '@/lib/audit/operations';
+import {
+  createClientRecord,
+  getClientById,
+  listClients,
+} from '@/lib/data/repository';
 
 const clientSchema = z.object({
   company_name: z.string().min(2),
@@ -24,15 +29,19 @@ export async function GET() {
     if (!session) {
       return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
     }
-    const clients = await listClients();
-    if (session.role === 'client' && session.clientId) {
+    if (session.role === 'client') {
+      if (!session.clientId) {
+        return NextResponse.json({ error: 'Client account is not linked.' }, { status: 403 });
+      }
+      const client = await getClientById(session.clientId);
       return NextResponse.json({
-        clients: clients.filter((c) => c.id === session.clientId),
+        clients: client ? [client] : [],
       });
     }
-    if (session.role === 'driver') {
+    if (session.role !== 'admin') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+    const clients = await listClients();
     return NextResponse.json({ clients });
   } catch (err) {
     return NextResponse.json(
@@ -67,6 +76,12 @@ export async function POST(req: Request) {
       state_code: parsed.data.state_code || gstin.slice(0, 2),
       accounts_email: parsed.data.accounts_email || null,
       virtual_account_no: parsed.data.virtual_account_no || null,
+    });
+    await recordOperationalAudit(req, session, {
+      action: 'CLIENT_CREATED',
+      entityType: 'client',
+      entityId: created.id,
+      details: { gstinStateCode: created.state_code },
     });
     return NextResponse.json({ client: created }, { status: 201 });
   } catch (err) {

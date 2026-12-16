@@ -5,7 +5,7 @@ import {
   isSupabaseAdminConfigured,
 } from '@/lib/supabase/server';
 
-export type StorageBucket = 'pod-photos' | 'kyc-docs';
+export type StorageBucket = 'pod-photos' | 'kyc-docs' | 'trip-cost-evidence';
 
 const SANDBOX_STORAGE_ROOT = path.join(process.cwd(), '.data', 'storage');
 
@@ -35,6 +35,27 @@ export async function uploadPrivateObject(
   return `sandbox:${bucket}:${cleanPath}`;
 }
 
+export async function deletePrivateObject(
+  bucket: StorageBucket,
+  objectPath: string
+): Promise<void> {
+  const cleanPath = objectPath.replace(/^\/+/, '');
+  if (cleanPath.split('/').some((part) => !part || part === '.' || part === '..')) {
+    throw new Error('Invalid private object path.');
+  }
+  if (isSupabaseAdminConfigured()) {
+    const { error } = await createSupabaseAdminClient().storage.from(bucket).remove([cleanPath]);
+    if (error) throw new Error(`Supabase Storage delete failed: ${error.message}`);
+    return;
+  }
+  const bucketDir = path.resolve(SANDBOX_STORAGE_ROOT, bucket);
+  const target = path.resolve(bucketDir, cleanPath);
+  if (!target.startsWith(bucketDir + path.sep)) {
+    throw new Error('Invalid private object path.');
+  }
+  if (fs.existsSync(target)) fs.unlinkSync(target);
+}
+
 export async function resolveSignedUrl(
   storedRef: string | null | undefined,
   expiresInSec = 900,
@@ -55,7 +76,11 @@ export async function resolveSignedUrl(
   }
 
   if (
-    (storedRef.startsWith('pod-photos:') || storedRef.startsWith('kyc-docs:')) &&
+    (
+      storedRef.startsWith('pod-photos:') ||
+      storedRef.startsWith('kyc-docs:') ||
+      storedRef.startsWith('trip-cost-evidence:')
+    ) &&
     isSupabaseAdminConfigured()
   ) {
     const colonIdx = storedRef.indexOf(':');

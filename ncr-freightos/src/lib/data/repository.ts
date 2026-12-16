@@ -3,6 +3,10 @@ import path from 'path';
 import crypto from 'crypto';
 import {
   Client,
+  ClientAccountChangeFields,
+  ClientInvoiceChangeFields,
+  ClientAccountChangeRequest,
+  ClientLocation,
   DriverTripView,
   FirmSettings,
   HaltingClaim,
@@ -56,6 +60,14 @@ function readSandboxDb(): SandboxDatabase {
       }
       if (!parsed.quote_leads) {
         parsed.quote_leads = createInitialSandboxDb().quote_leads;
+        writeSandboxDb(parsed);
+      }
+      if (!parsed.client_locations) {
+        parsed.client_locations = [];
+        writeSandboxDb(parsed);
+      }
+      if (!parsed.client_account_change_requests) {
+        parsed.client_account_change_requests = [];
         writeSandboxDb(parsed);
       }
       return parsed;
@@ -161,6 +173,213 @@ export async function listClients(): Promise<Client[]> {
   return (data || []) as Client[];
 }
 
+export async function getClientById(clientId: string): Promise<Client | null> {
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb().clients.find((client) => client.id === clientId) || null;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('clients')
+    .select('*')
+    .eq('id', clientId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return (data as Client | null) || null;
+}
+
+export async function listClientAccountChangeRequests(
+  clientId?: string
+): Promise<
+  Array<
+    ClientAccountChangeRequest & {
+      client?: Pick<Client, 'company_name' | 'gstin'>;
+      trip?: { lr_number: string };
+    }
+  >
+> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    return db.client_account_change_requests
+      .filter((request) => !clientId || request.client_id === clientId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((request) => {
+        const client = db.clients.find((item) => item.id === request.client_id);
+        const trip = request.trip_id
+          ? db.trips.find((item) => item.id === request.trip_id)
+          : undefined;
+        return {
+          ...request,
+          ...(client ? { client: { company_name: client.company_name, gstin: client.gstin } } : {}),
+          ...(trip ? { trip: { lr_number: trip.lr_number } } : {}),
+        };
+      });
+  }
+  let query = createSupabaseAdminClient()
+    .from('client_account_change_requests')
+    .select('*, clients(company_name, gstin), trips(lr_number)')
+    .order('created_at', { ascending: false })
+    .limit(200);
+  if (clientId) query = query.eq('client_id', clientId);
+  const { data, error } = await query;
+  if (error) throw new Error(`Unable to load account change requests: ${error.message}`);
+  return (data || []) as Array<
+    ClientAccountChangeRequest & {
+      client?: Pick<Client, 'company_name' | 'gstin'>;
+      trip?: { lr_number: string };
+    }
+  >;
+}
+
+export async function createClientAccountChangeRequest(input: {
+  client_id: string;
+  trip_id: string | null;
+  request_type: ClientAccountChangeRequest['request_type'];
+  created_by: string;
+  requested_changes: Partial<ClientAccountChangeFields & ClientInvoiceChangeFields>;
+  reason: string;
+}): Promise<ClientAccountChangeRequest> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    if (
+      db.client_account_change_requests.some(
+        (request) => request.client_id === input.client_id && request.status === 'PENDING'
+      )
+    ) {
+      throw new Error('An account change request is already pending.');
+    }
+    const request: ClientAccountChangeRequest = {
+      ...input,
+      id: crypto.randomUUID(),
+      status: 'PENDING',
+      review_note: null,
+      reviewed_by: null,
+      created_at: new Date().toISOString(),
+      reviewed_at: null,
+    };
+    db.client_account_change_requests.unshift(request);
+    writeSandboxDb(db);
+    return request;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('client_account_change_requests')
+    .insert(input)
+    .select('*')
+    .single();
+  if (error) throw new Error(`Unable to create account change request: ${error.message}`);
+  return data as ClientAccountChangeRequest;
+}
+
+export async function resolveClientAccountChangeRequest(input: {
+  request_id: string;
+  reviewer_id: string;
+  approved: boolean;
+  review_note: string;
+}): Promise<ClientAccountChangeRequest> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const request = db.client_account_change_requests.find(
+      (item) => item.id === input.request_id && item.status === 'PENDING'
+    );
+    if (!request) throw new Error('Pending account change request not found.');
+    if (input.approved) {
+      if (request.request_type === 'ACCOUNT_UPDATE') {
+        const client = db.clients.find((item) => item.id === request.client_id);
+        if (!client) throw new Error('Client account for request was not found.');
+        Object.assign(client, request.requested_changes);
+      } else {
+        const trip = db.trips.find(
+          (item) => item.id === request.trip_id && item.client_id === request.client_id
+        );
+        const financials = db.financials.find((item) => item.trip_id === request.trip_id);
+        if (!trip || !financials) throw new Error('Client invoice for request was not found.');
+        if (
+          request.requested_changes.invoice_no &&
+          db.financials.some(
+            (item) =>
+              item.trip_id !== request.trip_id &&
+              item.invoice_no === request.requested_changes.invoice_no
+          )
+        ) {
+          throw new Error('Invoice number is already assigned to another invoice.');
+        }
+        Object.assign(financials, request.requested_changes);
+      }
+    }
+    request.status = input.approved ? 'APPROVED' : 'REJECTED';
+    request.review_note = input.review_note || null;
+    request.reviewed_by = input.reviewer_id;
+    request.reviewed_at = new Date().toISOString();
+    writeSandboxDb(db);
+    return request;
+  }
+  const { data, error } = await createSupabaseAdminClient().rpc(
+    'resolve_client_account_change',
+    {
+      p_request_id: input.request_id,
+      p_reviewer_id: input.reviewer_id,
+      p_approved: input.approved,
+      p_review_note: input.review_note,
+    }
+  );
+  if (error) throw new Error(error.message);
+  if (!data) throw new Error('Account change decision was not returned by the database.');
+  return data as ClientAccountChangeRequest;
+}
+
+export async function listClientLocations(clientId: string): Promise<ClientLocation[]> {
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb().client_locations.filter((location) => location.client_id === clientId);
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('client_locations')
+    .select('*')
+    .eq('client_id', clientId)
+    .order('created_at', { ascending: true });
+  if (error) throw new Error(error.message);
+  return (data || []) as ClientLocation[];
+}
+
+export async function createClientLocation(
+  input: Omit<ClientLocation, 'id' | 'created_at'>
+): Promise<ClientLocation> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const record: ClientLocation = {
+      ...input,
+      id: crypto.randomUUID(),
+      created_at: new Date().toISOString(),
+    };
+    db.client_locations.push(record);
+    writeSandboxDb(db);
+    return record;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('client_locations')
+    .insert(input)
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  return data as ClientLocation;
+}
+
+export async function getClientLocation(
+  locationId: string,
+  clientId: string
+): Promise<ClientLocation | null> {
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb().client_locations.find(
+      (location) => location.id === locationId && location.client_id === clientId
+    ) || null;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('client_locations')
+    .select('*')
+    .eq('id', locationId)
+    .eq('client_id', clientId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as ClientLocation | null;
+}
+
 export async function createClientRecord(
   input: Omit<Client, 'id' | 'created_at'>
 ): Promise<Client> {
@@ -181,17 +400,47 @@ export async function createClientRecord(
   return data as Client;
 }
 
-export async function listVehicles(): Promise<Vehicle[]> {
+export async function listVehicles(filters?: {
+  ownerPan?: string;
+  ownerPhone?: string;
+}): Promise<Vehicle[]> {
   if (!isSupabaseAdminConfigured()) {
-    return readSandboxDb().vehicles;
+    return readSandboxDb().vehicles.filter((vehicle) => {
+      if (!filters?.ownerPan && !filters?.ownerPhone) return true;
+      return Boolean(
+        (filters.ownerPan && vehicle.owner_pan === filters.ownerPan) ||
+          (filters.ownerPhone && vehicle.owner_phone === filters.ownerPhone)
+      );
+    });
   }
   const sb = createSupabaseAdminClient();
-  const { data, error } = await sb
-    .from('vehicles')
-    .select('*')
-    .order('created_at', { ascending: false });
-  if (error) throw new Error(error.message);
-  return (data || []) as Vehicle[];
+  const queries = [];
+  if (filters?.ownerPan) {
+    queries.push(
+      sb.from('vehicles').select('*').eq('owner_pan', filters.ownerPan)
+    );
+  }
+  if (filters?.ownerPhone) {
+    queries.push(
+      sb.from('vehicles').select('*').eq('owner_phone', filters.ownerPhone)
+    );
+  }
+  if (queries.length === 0) {
+    const { data, error } = await sb
+      .from('vehicles')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    return (data || []) as Vehicle[];
+  }
+
+  const results = await Promise.all(queries);
+  const byId = new Map<string, Vehicle>();
+  for (const result of results) {
+    if (result.error) throw new Error(result.error.message);
+    for (const row of result.data || []) byId.set(row.id, row as Vehicle);
+  }
+  return [...byId.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
 export async function createVehicleRecord(
@@ -260,6 +509,7 @@ export async function listTripBundles(filters?: {
   clientId?: string;
   ownerPhone?: string;
   ownerPan?: string;
+  includeUnassigned?: boolean;
 }): Promise<TripBundle[]> {
   if (!isSupabaseAdminConfigured()) {
     const db = readSandboxDb();
@@ -275,8 +525,17 @@ export async function listTripBundles(filters?: {
       .filter((b): b is TripBundle => {
         if (!b) return false;
         if (filters?.clientId && b.client.id !== filters.clientId) return false;
-        if (filters?.ownerPan && b.vehicle?.owner_pan !== filters.ownerPan) return false;
-        if (filters?.ownerPhone && b.vehicle?.owner_phone !== filters.ownerPhone) return false;
+        if (filters?.ownerPan || filters?.ownerPhone) {
+          if (!b.vehicle) return filters.includeUnassigned === true;
+          if (
+            !(
+              (filters.ownerPan && b.vehicle.owner_pan === filters.ownerPan) ||
+              (filters.ownerPhone && b.vehicle.owner_phone === filters.ownerPhone)
+            )
+          ) {
+            return false;
+          }
+        }
         return true;
       })
       .sort((a, b) => b.trip.created_at.localeCompare(a.trip.created_at));
@@ -299,6 +558,36 @@ export async function listTripBundles(filters?: {
     query = query.eq('client_id', filters.clientId);
   }
 
+  if (filters?.ownerPan || filters?.ownerPhone) {
+    const vehicleIdSet = new Set<string>();
+    if (filters.ownerPan) {
+      const { data, error } = await sb
+        .from('vehicles')
+        .select('id')
+        .eq('owner_pan', filters.ownerPan);
+      if (error) throw new Error(error.message);
+      for (const row of data || []) vehicleIdSet.add(row.id);
+    }
+    if (filters.ownerPhone) {
+      const { data, error } = await sb
+        .from('vehicles')
+        .select('id')
+        .eq('owner_phone', filters.ownerPhone);
+      if (error) throw new Error(error.message);
+      for (const row of data || []) vehicleIdSet.add(row.id);
+    }
+
+    const vehicleIds = [...vehicleIdSet];
+    if (vehicleIds.length === 0) {
+      if (!filters.includeUnassigned) return [];
+      query = query.is('vehicle_id', null);
+    } else if (filters.includeUnassigned) {
+      query = query.or(`vehicle_id.is.null,vehicle_id.in.(${vehicleIds.join(',')})`);
+    } else {
+      query = query.in('vehicle_id', vehicleIds);
+    }
+  }
+
   const { data, error } = await query;
   if (error) throw new Error(error.message);
 
@@ -316,8 +605,17 @@ export async function listTripBundles(filters?: {
     })
     .filter((b): b is TripBundle => {
       if (!b) return false;
-      if (filters?.ownerPan && b.vehicle?.owner_pan !== filters.ownerPan) return false;
-      if (filters?.ownerPhone && b.vehicle?.owner_phone !== filters.ownerPhone) return false;
+      if (filters?.ownerPan || filters?.ownerPhone) {
+        if (!b.vehicle) return filters.includeUnassigned === true;
+        if (
+          !(
+            (filters.ownerPan && b.vehicle.owner_pan === filters.ownerPan) ||
+            (filters.ownerPhone && b.vehicle.owner_phone === filters.ownerPhone)
+          )
+        ) {
+          return false;
+        }
+      }
       return true;
     });
 
@@ -329,8 +627,16 @@ export async function listTripBundles(filters?: {
   );
 }
 
-export async function getTripBundle(tripId: string): Promise<TripBundle | null> {
-  const all = await listTripBundles();
+export async function getTripBundle(
+  tripId: string,
+  filters?: {
+    clientId?: string;
+    ownerPan?: string;
+    ownerPhone?: string;
+    includeUnassigned?: boolean;
+  }
+): Promise<TripBundle | null> {
+  const all = await listTripBundles(filters);
   return all.find((b) => b.trip.id === tripId) || null;
 }
 
@@ -344,9 +650,19 @@ export async function getDriverTripView(
 ): Promise<DriverTripView | null> {
   const [bundle, firm] = await Promise.all([getTripBundle(tripId), getFirmSettings()]);
   if (!bundle) return null;
-  if (token && bundle.trip.driver_token && token !== bundle.trip.driver_token) {
-    // Allow demo inspection when token matches or is omitted in demo mode
-    if (isSupabaseAdminConfigured()) return null;
+  if (bundle.trip.cancellation_status && bundle.trip.cancellation_status !== 'ACTIVE') {
+    return null;
+  }
+  if (process.env.NODE_ENV === 'production' && !token) return null;
+  if (token && bundle.trip.driver_token) {
+    const supplied = Buffer.from(token);
+    const expected = Buffer.from(bundle.trip.driver_token);
+    if (
+      supplied.length !== expected.length ||
+      !crypto.timingSafeEqual(supplied, expected)
+    ) {
+      if (isSupabaseAdminConfigured()) return null;
+    }
   }
 
   const { trip, client, vehicle } = bundle;
@@ -394,6 +710,7 @@ export async function getDriverTripView(
 
 export interface CreateTripInput {
   client_id: string;
+  shipper_location_id?: string | null;
   vehicle_id?: string | null;
   driver_name: string;
   driver_phone: string;
@@ -433,6 +750,7 @@ export async function createTripWithFinancials(input: CreateTripInput): Promise<
       lr_number,
       trip_date: today,
       client_id: input.client_id,
+      shipper_location_id: input.shipper_location_id || null,
       vehicle_id: input.vehicle_id || null,
       driver_name: input.driver_name,
       driver_phone: input.driver_phone,
@@ -507,6 +825,7 @@ export async function createTripWithFinancials(input: CreateTripInput): Promise<
       lr_number,
       trip_date: today,
       client_id: input.client_id,
+      shipper_location_id: input.shipper_location_id || null,
       vehicle_id: input.vehicle_id || null,
       driver_name: input.driver_name,
       driver_phone: input.driver_phone,
@@ -561,6 +880,8 @@ export async function updateTripKycAndMeta(
     driver_phone?: string;
     driver_dl_no?: string;
     reported_at?: string;
+    expected_delivery_at?: string;
+    departed_at?: string;
     unloaded_at?: string;
   }
 ): Promise<TripBundle> {
@@ -595,6 +916,9 @@ export async function updateTripKycAndMeta(
       driver_phone: patch.driver_phone ?? db.trips[idx].driver_phone,
       driver_dl_no: patch.driver_dl_no ?? db.trips[idx].driver_dl_no,
       reported_at: patch.reported_at ?? db.trips[idx].reported_at,
+      expected_delivery_at:
+        patch.expected_delivery_at ?? db.trips[idx].expected_delivery_at,
+      departed_at: patch.departed_at ?? db.trips[idx].departed_at,
       unloaded_at: patch.unloaded_at ?? db.trips[idx].unloaded_at,
       pod_status: nextStatus,
     };
@@ -615,6 +939,9 @@ export async function updateTripKycAndMeta(
       driver_phone: patch.driver_phone ?? existing.trip.driver_phone,
       driver_dl_no: patch.driver_dl_no ?? existing.trip.driver_dl_no,
       reported_at: patch.reported_at ?? existing.trip.reported_at,
+      expected_delivery_at:
+        patch.expected_delivery_at ?? existing.trip.expected_delivery_at,
+      departed_at: patch.departed_at ?? existing.trip.departed_at,
       unloaded_at: patch.unloaded_at ?? existing.trip.unloaded_at,
       pod_status: nextStatus,
     })
@@ -710,6 +1037,7 @@ export async function recordPaymentEvent(params: {
       db.trips[tIdx].pod_status = 'Settled';
     } else if (params.eventType === 'TRUCK_ADV_OUT' && db.trips[tIdx].pod_status === 'Gate KYC') {
       db.trips[tIdx].pod_status = 'In Transit';
+      db.trips[tIdx].departed_at = new Date().toISOString();
     }
 
     writeSandboxDb(db);
@@ -749,7 +1077,11 @@ export async function recordPaymentEvent(params: {
   if (finErr) throw new Error(finErr.message);
 
   if (params.eventType === 'TRUCK_ADV_OUT' && bundle.trip.pod_status === 'Gate KYC') {
-    await sb.from('trips').update({ pod_status: 'In Transit' }).eq('id', params.tripId);
+    const { error: tripErr } = await sb
+      .from('trips')
+      .update({ pod_status: 'In Transit', departed_at: new Date().toISOString() })
+      .eq('id', params.tripId);
+    if (tripErr) throw new Error(tripErr.message);
   }
   return (await getTripBundle(params.tripId))!;
 }
@@ -1150,6 +1482,7 @@ export async function lookupPublicTripStatus(
     bolt_seal_number: b.trip.bolt_seal_number,
     pod_status: b.trip.pod_status,
     reported_at: b.trip.reported_at,
+    expected_delivery_at: b.trip.expected_delivery_at,
     unloaded_at: b.trip.unloaded_at,
   };
 }

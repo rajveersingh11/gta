@@ -3,9 +3,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const BASE_URL = process.env.TEST_BASE_URL || 'http://127.0.0.1:3099';
+const TEST_CLIENT_IP = `198.51.100.${Math.floor(Math.random() * 254) + 1}`;
+const TEST_SUFFIX = String(Math.floor(Math.random() * 1_000_000)).padStart(6, '0');
+const TEST_DIGITS = String(Math.floor(Math.random() * 10_000)).padStart(4, '0');
 
 async function fetchText(url, opts) {
-  const res = await fetch(`${BASE_URL}${url}`, opts);
+  const options = { ...opts };
+  if (
+    url.startsWith('/api/') &&
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes((options.method || 'GET').toUpperCase())
+  ) {
+    options.headers = new Headers(options.headers || {});
+    options.headers.set('origin', BASE_URL);
+    options.headers.set('x-real-ip', TEST_CLIENT_IP);
+  }
+  const res = await fetch(`${BASE_URL}${url}`, options);
   const text = await res.text();
   return { res, text };
 }
@@ -46,7 +58,15 @@ async function run() {
     }
 
     // 2. Unauthenticated portal guards (must redirect 307 to /login)
-    for (const guarded of ['/admin/dispatch', '/client/book', '/partner/loads']) {
+    for (const guarded of [
+      '/admin/dispatch',
+      '/admin/fleet-analytics',
+      '/admin/account-changes',
+      '/client/book',
+      '/client/account',
+      '/client/invoices',
+      '/partner/loads',
+    ]) {
       const res = await fetch(`${BASE_URL}${guarded}`, { redirect: 'manual' });
       assert.equal(res.status, 307, `Expected 307 redirect for ${guarded}, got ${res.status}`);
       assert.ok(
@@ -60,7 +80,81 @@ async function run() {
       body: JSON.stringify({ tripId: '33333333-3333-4333-8333-333333333302' }),
     });
     assert.equal(unauthApi.res.status, 401);
+    const unauthNotificationPreferences = await fetchText(
+      '/api/client/notification-preferences'
+    );
+    assert.equal(unauthNotificationPreferences.res.status, 403);
+    const unauthClientLocations = await fetchText('/api/client/locations');
+    assert.equal(unauthClientLocations.res.status, 403);
+    const unauthClientAccountChanges = await fetchText('/api/client/account-change-requests');
+    assert.equal(unauthClientAccountChanges.res.status, 403);
+    const unauthAdminAccountChanges = await fetchText('/api/admin/account-change-requests');
+    assert.equal(unauthAdminAccountChanges.res.status, 403);
+    const unauthNotificationQueue = await fetchText('/api/admin/notifications');
+    assert.equal(unauthNotificationQueue.res.status, 403);
+    const unauthTripLocations = await fetchText('/api/admin/locations');
+    assert.equal(unauthTripLocations.res.status, 403);
+    const unauthCancellationRequests = await fetchText('/api/admin/cancellations');
+    assert.equal(unauthCancellationRequests.res.status, 403);
+    const unauthReconciliation = await fetchText('/api/admin/reconciliation');
+    assert.equal(unauthReconciliation.res.status, 403);
+    const unauthFleetAnalytics = await fetchText('/api/admin/fleet-analytics');
+    assert.equal(unauthFleetAnalytics.res.status, 403);
+    const unauthFleetCost = await fetchText('/api/admin/fleet-analytics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'cost' }),
+    });
+    assert.equal(unauthFleetCost.res.status, 403);
+    const unauthFleetDowntimeClose = await fetchText('/api/admin/fleet-analytics', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'closeDowntime' }),
+    });
+    assert.equal(unauthFleetDowntimeClose.res.status, 403);
+    const unauthCostEvidenceRead = await fetchText(
+      '/api/storage/file?bucket=trip-cost-evidence&path=trips/33333333-3333-4333-8333-333333333301/cost-evidence/fuel_1.pdf'
+    );
+    assert.equal(unauthCostEvidenceRead.res.status, 403);
+    const unauthCancellationSubmit = await fetchText(
+      '/api/trips/33333333-3333-4333-8333-333333333301/cancellation',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Unauthenticated cancellation request' }),
+      }
+    );
+    assert.equal(unauthCancellationSubmit.res.status, 403);
+    const crossOriginWrite = await fetch(`${BASE_URL}/api/leads`, {
+      method: 'POST',
+      headers: {
+        origin: 'https://untrusted.example',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(crossOriginWrite.status, 403);
+    const originlessWrite = await fetch(`${BASE_URL}/api/leads`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(originlessWrite.status, 403);
     console.log('✓ Auth Guards: Unauthenticated portals redirect to /login and APIs return 401');
+
+    // Login attempts are bounded per account even before any account exists.
+    let lastLoginAttempt;
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      lastLoginAttempt = await fetchText('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'rate-limit-check@example.invalid',
+          password: 'invalid-password',
+        }),
+      });
+    }
+    assert.equal(lastLoginAttempt.res.status, 429);
 
     // 3. Signup as new Factory Client + access /client/book
     const clientSignup = await fetchText('/api/auth/signup', {
@@ -69,21 +163,131 @@ async function run() {
       body: JSON.stringify({
         role: 'client',
         displayName: 'Neha Kapoor',
-        email: 'neha@testfactory.in',
-        phone: '+919810998877',
+        email: `neha-${TEST_SUFFIX}@testfactory.in`,
+        phone: `+919810${TEST_SUFFIX}`,
         password: 'Password123',
         companyName: 'Test Packaging Industries Pvt Ltd',
-        gstin: '09AABCT1234F1Z9',
+        gstin: `09AABCT${TEST_DIGITS}F1Z9`,
         industrialHub: 'Noida Sector 63',
         billingAddress: 'Plot 99, Sector 63, Noida, UP',
       }),
     });
     assert.equal(clientSignup.res.status, 201, `Client signup failed: ${clientSignup.text}`);
     const clientCookie = extractCookie(clientSignup.res);
+    const clientUserId = JSON.parse(clientSignup.text).session.uid;
     const clientPage = await fetchText('/client/book', {
       headers: { cookie: clientCookie },
     });
     assert.equal(clientPage.res.status, 200);
+    const clientId = JSON.parse(clientSignup.text).client.id;
+    const accountChange = await fetchText('/api/client/account-change-requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: clientCookie },
+      body: JSON.stringify({
+        requestType: 'ACCOUNT_UPDATE',
+        changes: { billing_address: 'Plot 101, Sector 63 Industrial Area, Noida, UP' },
+        reason: 'Our registered billing address has changed.',
+      }),
+    });
+    assert.equal(accountChange.res.status, 201, accountChange.text);
+    const accountChangeRequestId = JSON.parse(accountChange.text).request.id;
+    const duplicateAccountChange = await fetchText('/api/client/account-change-requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: clientCookie },
+      body: JSON.stringify({
+        requestType: 'ACCOUNT_UPDATE',
+        changes: { accounts_email: `accounts-${TEST_SUFFIX}@testfactory.in` },
+        reason: 'Update accounts contact.',
+      }),
+    });
+    assert.equal(duplicateAccountChange.res.status, 409);
+    const clientAccountRequests = await fetchText('/api/client/account-change-requests', {
+      headers: { cookie: clientCookie },
+    });
+    assert.equal(clientAccountRequests.res.status, 200);
+    assert.equal(JSON.parse(clientAccountRequests.text).requests.length, 1);
+    const savedLocation = await fetchText('/api/client/locations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: clientCookie },
+      body: JSON.stringify({
+        name: 'Test Dispatch Plant',
+        address: 'Plot 12, Sector 63 Industrial Area',
+        city: 'Noida',
+        contactName: 'Dispatch Contact',
+        contactPhone: '+919812345678',
+      }),
+    });
+    assert.equal(savedLocation.res.status, 201, savedLocation.text);
+    const locationId = JSON.parse(savedLocation.text).location.id;
+    const clientLocations = await fetchText('/api/client/locations', {
+      headers: { cookie: clientCookie },
+    });
+    assert.equal(clientLocations.res.status, 200);
+    assert.equal(JSON.parse(clientLocations.text).locations.length, 1);
+    const clientTripCreate = await fetchText('/api/trips', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: clientCookie },
+      body: JSON.stringify({
+        client_id: clientId,
+        shipper_location_id: locationId,
+        driver_name: 'Test Driver',
+        driver_phone: `+919812${TEST_SUFFIX}`,
+        origin_hub: 'Noida Sector 63',
+        destination_hub: 'Jaipur',
+        client_freight: 10000,
+        truck_hire: 9000,
+      }),
+    });
+    assert.equal(clientTripCreate.res.status, 201);
+    assert.equal(JSON.parse(clientTripCreate.text).bundle.trip.shipper_location_id, locationId);
+    const clientCreatedTripId = JSON.parse(clientTripCreate.text).bundle.trip.id;
+    const clientTrips = await fetchText('/api/trips', {
+      headers: { cookie: clientCookie },
+    });
+    assert.equal(clientTrips.res.status, 200);
+    assert.ok(!clientTrips.text.includes('truck_hire'));
+    assert.ok(!clientTrips.text.includes('gross_profit'));
+    assert.equal(JSON.parse(clientTrips.text).bundles[0].trip.driver_token, '');
+    const clientOtherTrip = await fetchText(
+      '/api/trips/33333333-3333-4333-8333-333333333301',
+      { headers: { cookie: clientCookie } }
+    );
+    assert.equal(clientOtherTrip.res.status, 404, `Other client trip response: ${clientOtherTrip.text}`);
+    const clientList = await fetchText('/api/clients', {
+      headers: { cookie: clientCookie },
+    });
+    assert.equal(JSON.parse(clientList.text).clients.length, 1);
+    const clientAudit = await fetchText('/api/admin/audit', {
+      headers: { cookie: clientCookie },
+    });
+    assert.equal(clientAudit.res.status, 403);
+    const clientPhotoForm = new FormData();
+    clientPhotoForm.append(
+      'file',
+      new Blob([Buffer.from('not-a-real-image')], { type: 'image/jpeg' }),
+      'test.jpg'
+    );
+    clientPhotoForm.append('bucket', 'pod-photos');
+    clientPhotoForm.append('key', 'pod');
+    clientPhotoForm.append('tripId', '33333333-3333-4333-8333-333333333301');
+    const clientPhotoUpload = await fetch(`${BASE_URL}/api/storage/upload`, {
+      method: 'POST',
+      headers: { cookie: clientCookie, origin: BASE_URL },
+      body: clientPhotoForm,
+    });
+    assert.equal(clientPhotoUpload.status, 403);
+    const anonymousPhotoRead = await fetch(
+      `${BASE_URL}/api/storage/file?bucket=pod-photos&path=trips%2F33333333-3333-4333-8333-333333333301%2Fpod.jpg`
+    );
+    assert.equal(anonymousPhotoRead.status, 403);
+    const traversalFileRead = await fetch(
+      `${BASE_URL}/api/storage/file?bucket=kyc-docs&path=firm%2F..%2Ftrips%2F33333333-3333-4333-8333-333333333301%2Fpod.jpg`,
+      { headers: { cookie: clientCookie } }
+    );
+    assert.ok(
+      [400, 404].includes(traversalFileRead.status),
+      `Expected traversal path to be rejected, got ${traversalFileRead.status}`
+    );
     // Client cannot access /admin/dispatch
     const crossPortal = await fetch(`${BASE_URL}/admin/dispatch`, {
       headers: { cookie: clientCookie },
@@ -99,11 +303,11 @@ async function run() {
       body: JSON.stringify({
         role: 'partner',
         displayName: 'Mahesh Transport',
-        email: 'mahesh@fleet.in',
-        phone: '+919871112233',
+        email: `mahesh-${TEST_SUFFIX}@fleet.in`,
+        phone: `+919871${TEST_SUFFIX}`,
         password: 'Password123',
-        ownerPan: 'ABCPM1234K',
-        vehicleNumber: 'UP16ZZ9988',
+        ownerPan: `ABCPM${TEST_DIGITS}K`,
+        vehicleNumber: `UP16ZZ${TEST_DIGITS}`,
         vehicleType: '20ft Closed',
         bankAccountNo: '123456789012',
         bankIfsc: 'HDFC0000123',
@@ -111,6 +315,17 @@ async function run() {
     });
     assert.equal(partnerSignup.res.status, 201, `Partner signup failed: ${partnerSignup.text}`);
     const partnerCookie = extractCookie(partnerSignup.res);
+    const partnerOtherTrip = await fetchText(
+      '/api/trips/33333333-3333-4333-8333-333333333301',
+      { headers: { cookie: partnerCookie } }
+    );
+    assert.equal(partnerOtherTrip.res.status, 404);
+    const partnerTripList = await fetchText('/api/trips', {
+      headers: { cookie: partnerCookie },
+    });
+    assert.equal(partnerTripList.res.status, 200);
+    assert.ok(!partnerTripList.text.includes('consignee_address'));
+    assert.ok(!partnerTripList.text.includes('client_freight'));
     for (const pRoute of ['/partner/loads', '/partner/trips', '/partner/fleet', '/partner/khata']) {
       const pPage = await fetchText(pRoute, { headers: { cookie: partnerCookie } });
       assert.equal(pPage.res.status, 200, `Expected 200 for ${pRoute}`);
@@ -153,6 +368,12 @@ async function run() {
       }),
     });
     assert.equal(assignRes.res.status, 200, `Assign driver failed: ${assignRes.text}`);
+    const partnerFleetHistory = await fetchText('/partner/fleet', {
+      headers: { cookie: sharmaCookie },
+    });
+    assert.equal(partnerFleetHistory.res.status, 200);
+    assert.ok(partnerFleetHistory.text.includes('Vehicle trip / driver history'));
+    assert.ok(partnerFleetHistory.text.includes('GTA/26-27/0001'));
 
     const drvLookup = await fetchText('/api/driver/lookup', {
       method: 'POST',
@@ -179,6 +400,144 @@ async function run() {
     });
     assert.equal(adminLogin.res.status, 200, `Admin login failed: ${adminLogin.text}`);
     const adminCookie = extractCookie(adminLogin.res);
+    const adminAccountChanges = await fetchText('/api/admin/account-change-requests', {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(adminAccountChanges.res.status, 200);
+    assert.equal(JSON.parse(adminAccountChanges.text).requests[0].id, accountChangeRequestId);
+    const approveAccountChange = await fetchText('/api/admin/account-change-requests', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        id: accountChangeRequestId,
+        decision: 'APPROVED',
+        note: 'Verified against the client request.',
+      }),
+    });
+    assert.equal(approveAccountChange.res.status, 200, approveAccountChange.text);
+    assert.equal(JSON.parse(approveAccountChange.text).request.status, 'APPROVED');
+    const updatedClientAccount = await fetchText('/client/account', {
+      headers: { cookie: clientCookie },
+    });
+    assert.equal(updatedClientAccount.res.status, 200);
+    assert.ok(updatedClientAccount.text.includes('Plot 101, Sector 63 Industrial Area, Noida, UP'));
+    const crossClientInvoiceRequest = await fetchText('/api/client/account-change-requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: clientCookie },
+      body: JSON.stringify({
+        requestType: 'INVOICE_UPDATE',
+        tripId: '33333333-3333-4333-8333-333333333301',
+        changes: { invoice_no: `CROSS-${TEST_SUFFIX}` },
+        reason: 'Attempt to alter another client invoice.',
+      }),
+    });
+    assert.equal(crossClientInvoiceRequest.res.status, 404);
+    const invoiceChange = await fetchText('/api/client/account-change-requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: clientCookie },
+      body: JSON.stringify({
+        requestType: 'INVOICE_UPDATE',
+        tripId: clientCreatedTripId,
+        changes: {
+          invoice_no: `TEST-INV-${TEST_SUFFIX}`,
+          invoice_date: '2026-12-15',
+          due_date: '2026-12-30',
+        },
+        reason: 'Correct the invoice details for this shipment.',
+      }),
+    });
+    assert.equal(invoiceChange.res.status, 201, invoiceChange.text);
+    const invoiceChangeId = JSON.parse(invoiceChange.text).request.id;
+    const approveInvoiceChange = await fetchText('/api/admin/account-change-requests', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        id: invoiceChangeId,
+        decision: 'APPROVED',
+        note: 'Invoice details verified.',
+      }),
+    });
+    assert.equal(approveInvoiceChange.res.status, 200, approveInvoiceChange.text);
+    const clientInvoiceHistory = await fetchText('/api/trips', {
+      headers: { cookie: clientCookie },
+    });
+    const updatedInvoiceBundle = JSON.parse(clientInvoiceHistory.text).bundles.find(
+      (bundle) => bundle.trip.id === clientCreatedTripId
+    );
+    assert.equal(updatedInvoiceBundle.financials.invoice_no, `TEST-INV-${TEST_SUFFIX}`);
+    assert.equal(updatedInvoiceBundle.financials.due_date, '2026-12-30');
+    const clientInvoicePage = await fetchText('/client/invoices', {
+      headers: { cookie: clientCookie },
+    });
+    assert.equal(clientInvoicePage.res.status, 200);
+    assert.ok(clientInvoicePage.text.includes(`TEST-INV-${TEST_SUFFIX}`));
+    for (const privateField of ['truck_hire', 'gross_profit', 'utr_number', 'raw_payload']) {
+      assert.ok(!clientInvoicePage.text.includes(privateField), `Invoice page leaked ${privateField}`);
+    }
+    const accountChangeRateLimit = await fetchText('/api/client/account-change-requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: clientCookie },
+      body: JSON.stringify({}),
+    });
+    assert.equal(accountChangeRateLimit.res.status, 400);
+    const throttledAccountChange = await fetchText('/api/client/account-change-requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: clientCookie },
+      body: JSON.stringify({}),
+    });
+    assert.equal(throttledAccountChange.res.status, 429);
+    assert.equal(throttledAccountChange.res.headers.get('retry-after'), '900');
+    console.log('✓ Client account/invoice approvals, cross-client denial, and API throttling verified');
+
+    const invalidCostEvidence = new FormData();
+    invalidCostEvidence.append('action', 'cost');
+    invalidCostEvidence.append('tripId', '33333333-3333-4333-8333-333333333301');
+    invalidCostEvidence.append('category', 'FUEL');
+    invalidCostEvidence.append('amount', '100');
+    invalidCostEvidence.append('description', 'Fuel receipt test');
+    invalidCostEvidence.append(
+      'evidence',
+      new Blob([Buffer.from('not an allowed receipt type')], { type: 'text/plain' }),
+      'receipt.txt'
+    );
+    const invalidCostEvidenceResponse = await fetch(`${BASE_URL}/api/admin/fleet-analytics`, {
+      method: 'POST',
+      headers: { cookie: adminCookie, origin: BASE_URL },
+      body: invalidCostEvidence,
+    });
+    assert.equal(invalidCostEvidenceResponse.status, 400);
+    const arbitraryCostEvidence = await fetchText('/api/admin/fleet-analytics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        action: 'cost',
+        tripId: '33333333-3333-4333-8333-333333333301',
+        category: 'FUEL',
+        amount: 100,
+        description: 'Fuel receipt test',
+        evidenceRef: 'https://untrusted.example/receipt.pdf',
+      }),
+    });
+    assert.equal(arbitraryCostEvidence.res.status, 400);
+
+    const auditHistory = await fetchText('/api/admin/audit?entityType=trip&limit=20', {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(auditHistory.res.status, 200);
+    assert.ok(Array.isArray(JSON.parse(auditHistory.text).events));
+
+    const revokeClientSessions = await fetchText('/api/admin/sessions/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ userId: clientUserId }),
+    });
+    assert.equal(revokeClientSessions.res.status, 200);
+    const revokedClientPage = await fetch(`${BASE_URL}/client/book`, {
+      headers: { cookie: clientCookie },
+      redirect: 'manual',
+    });
+    assert.equal(revokedClientPage.status, 307);
+    console.log('✓ Admin can revoke a user\'s active sessions');
 
     for (const r of [
       '/admin/dispatch',
@@ -186,6 +545,8 @@ async function run() {
       '/admin/rates',
       '/admin/masters',
       '/admin/kyc/33333333-3333-4333-8333-333333333302',
+      '/admin/audit',
+      '/admin/account-changes',
     ]) {
       const { res } = await fetchText(r, { headers: { cookie: adminCookie } });
       assert.equal(res.status, 200, `Expected 200 for ${r}`);
@@ -235,7 +596,7 @@ async function run() {
     photoForm.append('tripId', '33333333-3333-4333-8333-333333333302');
     const photoUpload = await fetch(`${BASE_URL}/api/storage/upload`, {
       method: 'POST',
-      headers: { cookie: adminCookie },
+      headers: { cookie: adminCookie, origin: BASE_URL },
       body: photoForm,
     });
     assert.equal(photoUpload.status, 200, 'Expected 200 for pod-photos upload');
@@ -254,7 +615,7 @@ async function run() {
     docForm.append('key', 'doc_gst_reg06_url');
     const docUpload = await fetch(`${BASE_URL}/api/storage/upload`, {
       method: 'POST',
-      headers: { cookie: adminCookie },
+      headers: { cookie: adminCookie, origin: BASE_URL },
       body: docForm,
     });
     assert.equal(docUpload.status, 200);
@@ -306,7 +667,31 @@ async function run() {
     assert.equal(otpLogin.res.status, 200, `Phone OTP login failed: ${otpLogin.text}`);
     console.log('✓ Phone OTP Login flow verified');
 
-    // 10. Public Quote Leads API & Public LR Tracking API (no financial leakage)
+    // 10. Server-side session revocation on logout
+    const revocableLogin = await fetchText('/api/auth/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ demoRole: 'admin' }),
+    });
+    assert.equal(revocableLogin.res.status, 200);
+    const revocableCookie = extractCookie(revocableLogin.res);
+    const activeSessionPage = await fetchText('/admin/dispatch', {
+      headers: { cookie: revocableCookie },
+    });
+    assert.equal(activeSessionPage.res.status, 200);
+    const logout = await fetchText('/api/auth/session', {
+      method: 'DELETE',
+      headers: { cookie: revocableCookie },
+    });
+    assert.equal(logout.res.status, 200);
+    const revokedSessionPage = await fetch(`${BASE_URL}/admin/dispatch`, {
+      headers: { cookie: revocableCookie },
+      redirect: 'manual',
+    });
+    assert.equal(revokedSessionPage.status, 307);
+    console.log('✓ Session revocation on logout verified');
+
+    // 11. Public Quote Leads API & Public LR Tracking API (no financial leakage)
     const leadPost = await fetchText('/api/leads', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -16,6 +16,7 @@ import { PartnerDriver, TripBundle } from '@/types/freight';
 import { formatINR, formatWhatsAppUrl } from '@/lib/utils/compliance';
 import { PodStatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/components/ui/ToastProvider';
+import { TripCancellationRequest } from '@/components/operations/TripCancellationRequest';
 
 export function PartnerTripsClient({
   initialTrips,
@@ -179,6 +180,12 @@ export function PartnerTripsClient({
                 </div>
               </div>
 
+              <TripCancellationRequest
+                tripId={b.trip.id}
+                cancellationStatus={b.trip.cancellation_status}
+                podStatus={b.trip.pod_status}
+              />
+
               {/* Assigned Driver Card + Send POD Link */}
               <div className="mt-3 rounded-xl border border-stone-200 bg-stone-50 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -263,7 +270,7 @@ export function PartnerTripsClient({
       {/* Assign / Change Driver Modal */}
       {assignModalTrip && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+          <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-6 shadow-md">
             <div className="flex items-center justify-between border-b border-stone-200 pb-3">
               <h3 className="text-base font-extrabold text-[#24211f]">
                 Assign Driver ({assignModalTrip.trip.lr_number})

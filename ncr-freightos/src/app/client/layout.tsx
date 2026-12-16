@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Building2 } from 'lucide-react';
 import { getServerSession } from '@/lib/auth/session';
-import { listClients } from '@/lib/data/repository';
+import { getClientById } from '@/lib/data/repository';
 import { RoleSwitcherBanner } from '@/components/ui/RoleSwitcherBanner';
 import { ClientHeaderNav, NavItem } from '@/components/ui/NavLinks';
 
@@ -15,18 +15,19 @@ export default async function ClientLayout({
   children: React.ReactNode;
 }) {
   const session = await getServerSession();
-  if (!session || session.role !== 'client') {
+  if (!session || session.role !== 'client' || !session.clientId) {
     redirect('/login?portal=client&next=/client/book');
   }
 
-  const clients = await listClients();
-  const activeClient =
-    clients.find((c) => c.id === session.clientId) || clients[0] || null;
+  const activeClient = await getClientById(session.clientId);
+  if (!activeClient) redirect('/login?portal=client&next=/client/book');
 
   const navItems: NavItem[] = [
     { href: '/client/book', label: 'Book Container', icon: 'book' },
     { href: '/client/shipments', label: 'Live Shipments', icon: 'shipments' },
+    { href: '/client/invoices', label: 'Invoices & Payments', icon: 'billing' },
     { href: '/client/vault', label: 'Compliance Vault', icon: 'vault' },
+    { href: '/client/account', label: 'Account Details', icon: 'accountChanges' },
   ];
 
   return (

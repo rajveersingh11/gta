@@ -1,15 +1,23 @@
 import React from 'react';
+import { redirect } from 'next/navigation';
 import { getServerSession } from '@/lib/auth/session';
 import { listDrivers, listTripBundles } from '@/lib/data/repository';
 import { PartnerTripsClient } from '@/app/partner/trips/PartnerTripsClient';
+import { hasPartnerIdentity } from '@/lib/auth/authorization';
 
 export const dynamic = 'force-dynamic';
 
 export default async function PartnerTripsPage() {
   const session = await getServerSession();
+  if (!session || session.role !== 'partner' || !hasPartnerIdentity(session)) {
+    redirect('/login?portal=partner&next=/partner/trips');
+  }
   const [bundles, drivers] = await Promise.all([
-    listTripBundles(session?.ownerPan ? { ownerPan: session.ownerPan } : undefined),
-    listDrivers(session?.ownerPan),
+    listTripBundles({
+      ownerPan: session.ownerPan,
+      ownerPhone: session.ownerPhone || session.phone,
+    }),
+    session.ownerPan ? listDrivers(session.ownerPan) : Promise.resolve([]),
   ]);
   const myTrips = bundles.filter((b) => Boolean(b.trip.vehicle_id));
 
@@ -17,7 +25,7 @@ export default async function PartnerTripsPage() {
     <PartnerTripsClient
       initialTrips={myTrips}
       initialDrivers={drivers}
-      ownerPan={session?.ownerPan || 'ABFPS4512K'}
+      ownerPan={session.ownerPan || ''}
     />
   );
 }

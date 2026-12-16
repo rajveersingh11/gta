@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth/session';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
+import { hasPartnerIdentity, ownsVehicle } from '@/lib/auth/authorization';
 import { getTripBundle } from '@/lib/data/repository';
 import {
   resolveSignedUrl,
@@ -13,6 +15,14 @@ const MAX_DOC_BYTES = 5 * 1024 * 1024; // 5 MB for statutory PDFs/scans
 export async function POST(req: Request) {
   try {
     const session = await getServerSession();
+    const limited = await enforceApiRateLimit(
+      req,
+      `storage-upload-${session?.role || 'driver-link'}`,
+      session?.uid || 'driver-link',
+      session?.role === 'admin' ? 120 : 30,
+      900
+    );
+    if (limited) return limited;
     const form = await req.formData();
 
     const file = form.get('file');
@@ -47,11 +57,43 @@ export async function POST(req: Request) {
       if (!tripId) {
         return NextResponse.json({ error: 'tripId is required.' }, { status: 400 });
       }
-      if (!session) {
-        const bundle = await getTripBundle(tripId);
-        if (!bundle || (driverToken && bundle.trip.driver_token !== driverToken)) {
-          return NextResponse.json({ error: 'Unauthorized photo upload.' }, { status: 401 });
-        }
+      if (
+        session &&
+        session.role !== 'admin' &&
+        session.role !== 'partner' &&
+        session.role !== 'driver'
+      ) {
+        return NextResponse.json({ error: 'Unauthorized photo upload.' }, { status: 403 });
+      }
+      if (session?.role === 'partner' && !hasPartnerIdentity(session)) {
+        return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
+      }
+      const bundle = await getTripBundle(
+        tripId,
+        session?.role === 'partner'
+          ? {
+              ownerPan: session.ownerPan,
+              ownerPhone: session.ownerPhone || session.phone,
+            }
+          : undefined
+      );
+      if (!bundle) {
+        return NextResponse.json({ error: 'Trip not found.' }, { status: 404 });
+      }
+      const tokenMatches = Boolean(
+        driverToken && driverToken === bundle.trip.driver_token
+      );
+      const isAdmin = session?.role === 'admin';
+      const isFleetOwner =
+        session?.role === 'partner' &&
+        hasPartnerIdentity(session) &&
+        ownsVehicle(session, bundle.vehicle);
+      const isAssignedDriver =
+        session?.role === 'driver' &&
+        (session.driverTripId === tripId || tokenMatches);
+      const isDriverLink = !session && tokenMatches;
+      if (!isAdmin && !isFleetOwner && !isAssignedDriver && !isDriverLink) {
+        return NextResponse.json({ error: 'Unauthorized photo upload.' }, { status: 403 });
       }
       if (file.size > MAX_PHOTO_BYTES) {
         return NextResponse.json(
@@ -67,7 +109,9 @@ export async function POST(req: Request) {
         ? 'pdf'
         : file.type === 'image/png'
           ? 'png'
-          : 'jpg';
+          : file.type === 'image/webp'
+            ? 'webp'
+            : 'jpg';
 
     const objectPath =
       bucket === 'pod-photos'

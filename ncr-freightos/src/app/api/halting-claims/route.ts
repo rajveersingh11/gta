@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getServerSession } from '@/lib/auth/session';
+import { hasPartnerIdentity, ownsVehicle } from '@/lib/auth/authorization';
+import { recordOperationalAudit } from '@/lib/audit/operations';
 import {
   createHaltingClaim,
   getTripBundle,
@@ -23,6 +25,9 @@ export async function GET(req: Request) {
     }
     if (session.role !== 'admin' && session.role !== 'partner') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+    if (session.role === 'partner' && !session.ownerPan) {
+      return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);
     const tripId = searchParams.get('tripId') || undefined;
@@ -58,14 +63,21 @@ export async function POST(req: Request) {
       );
     }
 
-    const bundle = await getTripBundle(parsed.data.tripId);
+    const bundle = await getTripBundle(
+      parsed.data.tripId,
+      session.role === 'partner'
+        ? {
+            ownerPan: session.ownerPan,
+            ownerPhone: session.ownerPhone || session.phone,
+          }
+        : undefined
+    );
     if (!bundle) {
       return NextResponse.json({ error: 'Trip not found' }, { status: 404 });
     }
     if (
       session.role === 'partner' &&
-      session.ownerPan &&
-      bundle.vehicle?.owner_pan !== session.ownerPan
+      (!hasPartnerIdentity(session) || !ownsVehicle(session, bundle.vehicle))
     ) {
       return NextResponse.json(
         { error: 'You can only claim halting for your own assigned trips.' },
@@ -85,6 +97,16 @@ export async function POST(req: Request) {
       reason: parsed.data.reason,
     });
 
+    await recordOperationalAudit(req, session, {
+      action: 'HALTING_CLAIM_CREATED',
+      entityType: 'halting_claim',
+      entityId: claim.id,
+      details: {
+        tripId: claim.trip_id,
+        days: claim.days,
+        amount: claim.amount,
+      },
+    });
     return NextResponse.json({ claim }, { status: 201 });
   } catch (err) {
     return NextResponse.json(
@@ -119,6 +141,12 @@ export async function PATCH(req: Request) {
     }
 
     const claim = await reviewHaltingClaim(body.claimId, body.decision);
+    await recordOperationalAudit(req, session, {
+      action: 'HALTING_CLAIM_REVIEWED',
+      entityType: 'halting_claim',
+      entityId: claim.id,
+      details: { decision: body.decision },
+    });
     const updatedBundle = await getTripBundle(claim.trip_id);
     return NextResponse.json({ claim, bundle: updatedBundle });
   } catch (err) {

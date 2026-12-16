@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getServerSession } from '@/lib/auth/session';
-import { createDriverRecord, listDrivers } from '@/lib/data/repository';
+import { recordOperationalAudit } from '@/lib/audit/operations';
+import {
+  createDriverRecord,
+  listDrivers,
+  listVehicles,
+} from '@/lib/data/repository';
 
 const driverSchema = z.object({
   driver_name: z.string().min(2),
@@ -21,6 +26,9 @@ export async function GET() {
     }
     if (session.role !== 'admin' && session.role !== 'partner') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+    if (session.role === 'partner' && !session.ownerPan) {
+      return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
     }
     const drivers = await listDrivers(
       session.role === 'partner' ? session.ownerPan : undefined
@@ -43,6 +51,9 @@ export async function POST(req: Request) {
     if (session.role !== 'admin' && session.role !== 'partner') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+    if (session.role === 'partner' && !session.ownerPan) {
+      return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
+    }
 
     const raw = await req.json();
     const parsed = driverSchema.safeParse(raw);
@@ -54,9 +65,7 @@ export async function POST(req: Request) {
     }
 
     const ownerPan =
-      session.role === 'partner'
-        ? session.ownerPan || parsed.data.owner_pan
-        : parsed.data.owner_pan;
+      session.role === 'partner' ? session.ownerPan : parsed.data.owner_pan;
     if (!ownerPan) {
       return NextResponse.json(
         { error: 'Owner PAN is required to register a driver.' },
@@ -64,9 +73,30 @@ export async function POST(req: Request) {
       );
     }
 
+    const fleetVehicles =
+      session.role === 'partner'
+        ? await listVehicles({
+            ownerPan: session.ownerPan,
+            ownerPhone: session.ownerPhone || session.phone,
+          })
+        : await listVehicles({ ownerPan });
+    if (
+      parsed.data.assigned_vehicle_id &&
+      !fleetVehicles.some((vehicle) => vehicle.id === parsed.data.assigned_vehicle_id)
+    ) {
+      return NextResponse.json(
+        { error: 'Assigned vehicle does not belong to this fleet.' },
+        { status: 403 }
+      );
+    }
+
+    const ownerPhone =
+      session.role === 'partner'
+        ? session.ownerPhone || session.phone || null
+        : fleetVehicles.find((vehicle) => vehicle.owner_pan === ownerPan)?.owner_phone || null;
     const created = await createDriverRecord({
       owner_pan: ownerPan.toUpperCase(),
-      owner_phone: session.ownerPhone || session.phone || null,
+      owner_phone: ownerPhone,
       driver_name: parsed.data.driver_name.trim(),
       driver_phone: parsed.data.driver_phone.trim(),
       driver_dl_no: parsed.data.driver_dl_no.trim().toUpperCase(),
@@ -75,6 +105,15 @@ export async function POST(req: Request) {
       assigned_vehicle_id: parsed.data.assigned_vehicle_id || null,
     });
 
+    await recordOperationalAudit(req, session, {
+      action: 'DRIVER_CREATED',
+      entityType: 'driver',
+      entityId: created.id,
+      details: {
+        vehicleAssigned: Boolean(created.assigned_vehicle_id),
+        dlVerified: created.dl_verified_sarathi,
+      },
+    });
     return NextResponse.json({ driver: created }, { status: 201 });
   } catch (err) {
     return NextResponse.json(

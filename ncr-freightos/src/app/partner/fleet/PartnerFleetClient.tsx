@@ -16,6 +16,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 export function PartnerFleetClient({
   initialVehicles,
   initialDrivers,
+  vehicleHistory,
   ownerPan,
   ownerName,
   ownerPhone,
@@ -24,6 +25,15 @@ export function PartnerFleetClient({
 }: {
   initialVehicles: Vehicle[];
   initialDrivers: PartnerDriver[];
+  vehicleHistory: Array<{
+    vehicleId: string;
+    lrNumber: string;
+    tripDate: string;
+    driverName: string;
+    origin: string;
+    destination: string;
+    status: string;
+  }>;
   ownerPan: string;
   ownerName: string;
   ownerPhone: string;
@@ -215,6 +225,7 @@ export function PartnerFleetClient({
         <div className="space-y-3">
           {vehicles.map((v) => {
             const defaultDriver = drivers.find((d) => d.assigned_vehicle_id === v.id);
+            const history = vehicleHistory.filter((trip) => trip.vehicleId === v.id);
             return (
               <div
                 key={v.id}
@@ -251,6 +262,28 @@ export function PartnerFleetClient({
                   Bank: {v.bank_account_no} ({v.bank_ifsc}) | Insurance:{' '}
                   {v.insurance_expiry || 'On File'} | Fitness: {v.fitness_expiry || 'On File'}
                 </div>
+                <details className="mt-3 border-t border-stone-100 pt-2">
+                  <summary className="cursor-pointer font-bold text-stone-700">
+                    Vehicle trip / driver history ({history.length})
+                  </summary>
+                  {history.length ? (
+                    <ul className="mt-2 space-y-2">
+                      {history.slice(0, 8).map((trip) => (
+                        <li key={trip.lrNumber} className="rounded-lg bg-stone-50 p-2">
+                          <div className="flex flex-wrap justify-between gap-1">
+                            <span className="font-mono font-bold">{trip.lrNumber}</span>
+                            <span>{new Date(trip.tripDate).toLocaleDateString()} · {trip.status}</span>
+                          </div>
+                          <div className="mt-1 text-stone-600">
+                            {trip.driverName} · {trip.origin} → {trip.destination}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-2 text-stone-500">No trip history for this vehicle.</p>
+                  )}
+                </details>
               </div>
             );
           })}
@@ -260,7 +293,7 @@ export function PartnerFleetClient({
       {/* Add Driver Modal */}
       {showAddDriver && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+          <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-6 shadow-md">
             <div className="flex items-center justify-between border-b border-stone-200 pb-3">
               <h3 className="text-base font-extrabold text-[#24211f]">
                 Add Verified Driver (Sarathi HMV KYC)
@@ -357,7 +390,7 @@ export function PartnerFleetClient({
       {/* Add Truck Modal */}
       {showAddTruck && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+          <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-6 shadow-md">
             <div className="flex items-center justify-between border-b border-stone-200 pb-3">
               <h3 className="text-base font-extrabold text-[#24211f]">
                 Add Verified Container Truck

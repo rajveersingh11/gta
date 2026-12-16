@@ -1,47 +1,201 @@
 import crypto from 'crypto';
 import { cookies } from 'next/headers';
+import { NextResponse } from 'next/server';
 import { SessionContext, UserRole } from '@/types/freight';
+import {
+  createSupabaseAdminClient,
+  isSupabaseAdminConfigured,
+} from '@/lib/supabase/server';
 
 const SESSION_COOKIE_NAME = 'ncr_freightos_session';
-const DEFAULT_DEV_SECRET = 'ncr-freightos-dev-session-secret-change-in-prod';
+const DEFAULT_DEV_SECRET = 'ncr-freightos-local-sandbox-only';
+const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
+
+type SessionTokenPayload = {
+  version: 2;
+  sessionId: string;
+  expiresAt: string;
+  session: SessionContext;
+};
+
+const sessionRuntime = globalThis as typeof globalThis & {
+  __ncrFreightosDevelopmentSessions?: Map<string, SessionTokenPayload>;
+};
+const developmentSessions =
+  sessionRuntime.__ncrFreightosDevelopmentSessions ||
+  (sessionRuntime.__ncrFreightosDevelopmentSessions = new Map<
+    string,
+    SessionTokenPayload
+  >());
 
 function getSessionSecret(): string {
-  return process.env.SESSION_SECRET || DEFAULT_DEV_SECRET;
+  const secret = process.env.SESSION_SECRET?.trim();
+  if (
+    process.env.NODE_ENV === 'production' &&
+    (!secret || secret === DEFAULT_DEV_SECRET || secret.length < 32)
+  ) {
+    throw new Error('SESSION_SECRET must be configured in production.');
+  }
+  return secret || DEFAULT_DEV_SECRET;
 }
 
-export function signSessionToken(session: SessionContext): string {
-  const payload = Buffer.from(JSON.stringify(session), 'utf8').toString('base64url');
-  const sig = crypto
+function signPayload(payload: string): string {
+  return crypto
     .createHmac('sha256', getSessionSecret())
     .update(payload)
     .digest('base64url');
-  return `${payload}.${sig}`;
 }
 
-export function verifySessionToken(token: string | undefined): SessionContext | null {
+function parseToken(token: string | undefined): SessionTokenPayload | null {
   if (!token || !token.includes('.')) return null;
-  const [payload, sig] = token.split('.');
-  if (!payload || !sig) return null;
-  const expected = crypto
-    .createHmac('sha256', getSessionSecret())
-    .update(payload)
-    .digest('base64url');
-  const sigBuf = Buffer.from(sig);
-  const expBuf = Buffer.from(expected);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+  const [encodedPayload, signature] = token.split('.');
+  if (!encodedPayload || !signature) return null;
+
+  const expected = signPayload(encodedPayload);
+  const signatureBuffer = Buffer.from(signature);
+  const expectedBuffer = Buffer.from(expected);
+  if (
+    signatureBuffer.length !== expectedBuffer.length ||
+    !crypto.timingSafeEqual(signatureBuffer, expectedBuffer)
+  ) {
     return null;
   }
+
   try {
-    return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as SessionContext;
+    const payload = JSON.parse(
+      Buffer.from(encodedPayload, 'base64url').toString('utf8')
+    ) as SessionTokenPayload;
+    if (
+      payload.version !== 2 ||
+      !payload.sessionId ||
+      !payload.expiresAt ||
+      !payload.session?.uid ||
+      !['admin', 'client', 'partner', 'driver'].includes(payload.session.role)
+    ) {
+      return null;
+    }
+    return payload;
   } catch {
     return null;
   }
 }
 
+async function isSessionActive(payload: SessionTokenPayload): Promise<boolean> {
+  if (new Date(payload.expiresAt).getTime() <= Date.now()) return false;
+  if (!isSupabaseAdminConfigured()) {
+    if (process.env.NODE_ENV === 'production') return false;
+    const stored = developmentSessions.get(payload.sessionId);
+    return Boolean(
+      stored &&
+        stored.session.uid === payload.session.uid &&
+        new Date(stored.expiresAt).getTime() > Date.now()
+    );
+  }
+
+  const { data, error } = await createSupabaseAdminClient()
+    .from('auth_sessions')
+    .select('user_id, expires_at, revoked_at')
+    .eq('id', payload.sessionId)
+    .maybeSingle();
+  if (error) throw new Error(`Unable to validate session: ${error.message}`);
+  return Boolean(
+    data &&
+      data.user_id === payload.session.uid &&
+      !data.revoked_at &&
+      new Date(data.expires_at).getTime() > Date.now()
+  );
+}
+
+export async function createSessionToken(session: SessionContext): Promise<string> {
+  const sessionId = crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
+  const payload: SessionTokenPayload = {
+    version: 2,
+    sessionId,
+    expiresAt,
+    session,
+  };
+
+  if (isSupabaseAdminConfigured()) {
+    const { error } = await createSupabaseAdminClient().from('auth_sessions').insert({
+      id: sessionId,
+      user_id: session.uid,
+      role: session.role,
+      expires_at: expiresAt,
+    });
+    if (error) throw new Error(`Unable to create session: ${error.message}`);
+  } else if (process.env.NODE_ENV === 'production') {
+    throw new Error('Persistent session storage must be configured in production.');
+  } else {
+    developmentSessions.set(sessionId, payload);
+  }
+
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString(
+    'base64url'
+  );
+  return `${encodedPayload}.${signPayload(encodedPayload)}`;
+}
+
 export async function getServerSession(): Promise<SessionContext | null> {
   const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  return verifySessionToken(token);
+  const payload = parseToken(cookieStore.get(SESSION_COOKIE_NAME)?.value);
+  if (!payload || !(await isSessionActive(payload))) return null;
+  return payload.session;
+}
+
+export async function revokeSessionToken(token: string | undefined): Promise<void> {
+  const payload = parseToken(token);
+  if (!payload) return;
+
+  if (isSupabaseAdminConfigured()) {
+    const { error } = await createSupabaseAdminClient()
+      .from('auth_sessions')
+      .update({ revoked_at: new Date().toISOString() })
+      .eq('id', payload.sessionId)
+      .is('revoked_at', null);
+    if (error) throw new Error(`Unable to revoke session: ${error.message}`);
+  } else {
+    developmentSessions.delete(payload.sessionId);
+  }
+}
+
+export async function revokeUserSessions(userId: string): Promise<void> {
+  if (isSupabaseAdminConfigured()) {
+    const { error } = await createSupabaseAdminClient()
+      .from('auth_sessions')
+      .update({ revoked_at: new Date().toISOString() })
+      .eq('user_id', userId)
+      .is('revoked_at', null);
+    if (error) throw new Error(`Unable to revoke user sessions: ${error.message}`);
+    return;
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Persistent session storage must be configured in production.');
+  }
+  for (const [sessionId, payload] of developmentSessions) {
+    if (payload.session.uid === userId) developmentSessions.delete(sessionId);
+  }
+}
+
+export function setSessionCookie(response: NextResponse, token: string): void {
+  response.cookies.set(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+    maxAge: SESSION_MAX_AGE_SECONDS,
+  });
+}
+
+export function clearSessionCookie(response: NextResponse): void {
+  response.cookies.set(SESSION_COOKIE_NAME, '', {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 0,
+  });
 }
 
 export async function verifyFirebaseIdToken(idToken: string): Promise<{

@@ -1,10 +1,10 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { CheckCircle2, ShieldCheck } from 'lucide-react';
-import { Client, FirmSettings, VehicleType } from '@/types/freight';
+import { Client, ClientLocation, FirmSettings, VehicleType } from '@/types/freight';
 import { FLEET_MATRIX, NCR_BENCHMARK_LANES } from '@/lib/constants/rateCard';
 import { formatINR } from '@/lib/utils/compliance';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -57,12 +57,40 @@ export function ClientBookView({
   const [originHub, setOriginHub] = useState(
     client.industrial_hub || 'Noida Sec-63, UP'
   );
+  const [locations, setLocations] = useState<ClientLocation[]>([]);
+  const [selectedLocationId, setSelectedLocationId] = useState('');
+  const [locationName, setLocationName] = useState('');
+  const [locationAddress, setLocationAddress] = useState('');
+  const [locationCity, setLocationCity] = useState('');
+  const [locationContact, setLocationContact] = useState('');
+  const [locationPhone, setLocationPhone] = useState('');
+  const [showLocationEditor, setShowLocationEditor] = useState(false);
+  const [savingLocation, setSavingLocation] = useState(false);
+  const [locationError, setLocationError] = useState('');
   const [consigneeName, setConsigneeName] = useState('');
   const [goodsDesc, setGoodsDesc] = useState('Corrugated Boxes - Finished Goods');
   const [weightKg, setWeightKg] = useState('5500');
   const [partyInv, setPartyInv] = useState('');
   const [busy, setBusy] = useState(false);
   const [doneLr, setDoneLr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/client/locations', { cache: 'no-store' })
+      .then(async (response) => {
+        const result = (await response.json()) as { locations?: ClientLocation[]; error?: string };
+        if (!response.ok) throw new Error(result.error || 'Unable to load saved pickup locations.');
+        if (active) setLocations(result.locations || []);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setLocationError(error instanceof Error ? error.message : 'Unable to load saved pickup locations.');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const lane =
     NCR_BENCHMARK_LANES.find((l) => l.id === laneId) || NCR_BENCHMARK_LANES[0];
@@ -79,6 +107,7 @@ export function ClientBookView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           client_id: client.id,
+          shipper_location_id: selectedLocationId || undefined,
           driver_name: 'To Be Assigned',
           driver_phone: firm.ops_phone,
           origin_hub: originHub,
@@ -106,6 +135,40 @@ export function ClientBookView({
       );
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function saveLocation() {
+    setSavingLocation(true);
+    setLocationError('');
+    try {
+      const res = await fetch('/api/client/locations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: locationName,
+          address: locationAddress,
+          city: locationCity,
+          contactName: locationContact || undefined,
+          contactPhone: locationPhone || undefined,
+        }),
+      });
+      const json = (await res.json()) as { location?: ClientLocation; error?: string };
+      if (!res.ok || !json.location) throw new Error(json.error || 'Unable to save location.');
+      setLocations((current) => [...current, json.location!]);
+      setSelectedLocationId(json.location.id);
+      setOriginHub(`${json.location.name}, ${json.location.address}, ${json.location.city}`);
+      setShowLocationEditor(false);
+      setLocationName('');
+      setLocationAddress('');
+      setLocationCity('');
+      setLocationContact('');
+      setLocationPhone('');
+      pushToast('Pickup location saved.', 'success');
+    } catch (error) {
+      setLocationError(error instanceof Error ? error.message : 'Unable to save location.');
+    } finally {
+      setSavingLocation(false);
     }
   }
 
@@ -191,11 +254,56 @@ export function ClientBookView({
           <h2 className="text-sm font-bold text-[#24211f]">Dispatch Particulars</h2>
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
+              <label className="mb-1 block font-semibold">Saved pickup location</label>
+              <select
+                value={selectedLocationId}
+                onChange={(e) => {
+                  const selected = locations.find((location) => location.id === e.target.value);
+                  setSelectedLocationId(selected?.id || '');
+                  if (selected) setOriginHub(`${selected.name}, ${selected.address}, ${selected.city}`);
+                }}
+                className="w-full rounded-lg border border-stone-300 p-2.5"
+              >
+                <option value="">Use or enter a one-time pickup address</option>
+                {locations.map((location) => (
+                  <option key={location.id} value={location.id}>
+                    {location.name} — {location.city}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setShowLocationEditor((open) => !open)}
+                className="mt-1 text-[11px] font-bold text-[#a83b27] underline"
+              >
+                {showLocationEditor ? 'Cancel adding location' : 'Add saved pickup location'}
+              </button>
+              {showLocationEditor && (
+                <div className="mt-2 space-y-2 rounded-lg border border-stone-200 bg-stone-50 p-3">
+                  <input aria-label="Location name" required minLength={2} maxLength={100} placeholder="Location name" value={locationName} onChange={(e) => setLocationName(e.target.value)} className="w-full rounded border p-2" />
+                  <input aria-label="Pickup address" required minLength={5} maxLength={500} placeholder="Street address" value={locationAddress} onChange={(e) => setLocationAddress(e.target.value)} className="w-full rounded border p-2" />
+                  <input aria-label="Pickup city" required minLength={2} maxLength={100} placeholder="City" value={locationCity} onChange={(e) => setLocationCity(e.target.value)} className="w-full rounded border p-2" />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input aria-label="Pickup contact" maxLength={100} placeholder="Contact name (optional)" value={locationContact} onChange={(e) => setLocationContact(e.target.value)} className="w-full rounded border p-2" />
+                    <input aria-label="Pickup contact phone" maxLength={20} placeholder="Contact phone (optional)" value={locationPhone} onChange={(e) => setLocationPhone(e.target.value)} className="w-full rounded border p-2" />
+                  </div>
+                  {locationError && <p role="alert" className="text-[11px] text-red-700">{locationError}</p>}
+                  <button type="button" disabled={savingLocation || !locationName || !locationAddress || !locationCity} onClick={() => void saveLocation()} className="rounded bg-[#24211f] px-3 py-2 text-[11px] font-bold text-white disabled:opacity-50">
+                    {savingLocation ? 'Saving…' : 'Save pickup location'}
+                  </button>
+                </div>
+              )}
+              {locationError && !showLocationEditor && <p role="alert" className="mt-1 text-[11px] text-red-700">{locationError}</p>}
+            </div>
+            <div>
               <label className="mb-1 block font-semibold">Pick-up Plant (NCR)</label>
               <input
                 required
                 value={originHub}
-                onChange={(e) => setOriginHub(e.target.value)}
+                onChange={(e) => {
+                  setOriginHub(e.target.value);
+                  setSelectedLocationId('');
+                }}
                 className="w-full rounded-lg border border-stone-300 p-2.5"
               />
             </div>

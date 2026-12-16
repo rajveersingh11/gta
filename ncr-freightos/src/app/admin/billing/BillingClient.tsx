@@ -21,6 +21,8 @@ import {
 } from '@/components/pdf/pdfDownload';
 import { PodStatusBadge } from '@/components/ui/StatusBadge';
 
+const TODAY_ISO = new Date().toISOString().slice(0, 10);
+
 export function BillingClient({
   bundles,
   clients,
@@ -37,6 +39,15 @@ export function BillingClient({
   const selectedClient = clients.find((c) => c.id === selectedClientId) || null;
   const previewBundle =
     bundles.find((b) => b.trip.id === previewTripId) || bundles[0] || null;
+  const overdueBundles = bundles.filter((b) => {
+    if (b.financials.client_pending <= 0) return false;
+    if (!b.financials.due_date) return false;
+    return b.financials.due_date < TODAY_ISO;
+  });
+  const overdueAmount = overdueBundles.reduce(
+    (sum, b) => sum + Math.max(0, b.financials.client_pending),
+    0
+  );
 
   function buildWhatsAppShare(b: TripBundle): string {
     const msg = `Namaste ${b.client.dispatch_contact || 'Sir'},\n\nLR & Dispatch Confirmation (${firm.trade_name}):\n• LR No: ${b.trip.lr_number}\n• Route: ${b.trip.origin_hub} -> ${b.trip.destination_hub}\n• Vehicle: ${b.vehicle?.vehicle_number || 'Assigned'} (${b.vehicle?.vehicle_type || 'Closed'})\n• Bolt Seal: ${b.trip.bolt_seal_number || 'Pending'}\n• E-Way Bill: ${b.trip.eway_bill_no || 'Part-B Updated'}\n• Total Freight (5% RCM): ${formatINR(b.financials.total_client_bill)}\n• 80% Advance on Gate-Out: ${formatINR(Math.round(b.financials.total_client_bill * 0.8))}\n\n0% TDS Exempt u/s 393(4).`;
@@ -53,6 +64,30 @@ export function BillingClient({
           Zero-server browser PDFs + CA-ready monthly GSTR-1 Table 4B CSV. Click any trip to
           preview its statutory particulars before downloading.
         </p>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div className="rounded-2xl border border-stone-200 bg-white p-4">
+          <div className="text-[11px] font-bold uppercase text-stone-500">Overdue Receivables</div>
+          <div className="mt-1 font-mono text-xl font-extrabold text-rose-700">
+            {formatINR(overdueAmount)}
+          </div>
+          <div className="mt-1 text-xs text-stone-500">{overdueBundles.length} invoice(s)</div>
+        </div>
+        <div className="rounded-2xl border border-stone-200 bg-white p-4">
+          <div className="text-[11px] font-bold uppercase text-stone-500">Pending Reconciliation</div>
+          <div className="mt-1 font-mono text-xl font-extrabold text-amber-700">
+            {bundles.filter((b) => b.financials.client_pending > 0).length}
+          </div>
+          <div className="mt-1 text-xs text-stone-500">Trips with outstanding client value</div>
+        </div>
+        <div className="rounded-2xl border border-stone-200 bg-white p-4">
+          <div className="text-[11px] font-bold uppercase text-stone-500">Fully Reconciled</div>
+          <div className="mt-1 font-mono text-xl font-extrabold text-emerald-700">
+            {bundles.filter((b) => b.financials.client_pending <= 0).length}
+          </div>
+          <div className="mt-1 text-xs text-stone-500">Trips with no client balance</div>
+        </div>
       </div>
 
       {/* GSTR-1 & 0% TDS Declaration Tooling */}

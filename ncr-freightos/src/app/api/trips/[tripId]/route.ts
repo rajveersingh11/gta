@@ -1,9 +1,19 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth/session';
+import { recordOperationalAudit } from '@/lib/audit/operations';
+import { enqueueEtaUpdate } from '@/lib/notifications/delivery';
+import {
+  hasPartnerIdentity,
+  ownsVehicle,
+  toClientTripBundle,
+  toPartnerTripBundle,
+} from '@/lib/auth/authorization';
 import {
   addHaltingCharges,
   getDriverTripView,
   getTripBundle,
+  listDrivers,
+  listVehicles,
   recordPaymentEvent,
   saveTripPhoto,
   updateTripKycAndMeta,
@@ -30,6 +40,12 @@ export async function GET(
     }
 
     if (session.role === 'driver') {
+      if (
+        (session.driverTripId && session.driverTripId !== tripId) ||
+        (!session.driverTripId && !token)
+      ) {
+        return NextResponse.json({ error: 'Driver trip access is not scoped.' }, { status: 403 });
+      }
       const driverView = await getDriverTripView(tripId, token);
       if (!driverView) {
         return NextResponse.json({ error: 'Trip not found' }, { status: 404 });
@@ -37,15 +53,44 @@ export async function GET(
       return NextResponse.json({ driverTrip: driverView });
     }
 
-    const bundle = await getTripBundle(tripId);
+    if (session.role === 'client' && !session.clientId) {
+      return NextResponse.json({ error: 'Client account is not linked.' }, { status: 403 });
+    }
+    if (session.role === 'partner' && !hasPartnerIdentity(session)) {
+      return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
+    }
+    const bundle = await getTripBundle(
+      tripId,
+      session.role === 'client'
+        ? { clientId: session.clientId }
+        : session.role === 'partner'
+          ? {
+              ownerPan: session.ownerPan,
+              ownerPhone: session.ownerPhone || session.phone,
+            }
+          : undefined
+    );
     if (!bundle) {
       return NextResponse.json({ error: 'Trip not found' }, { status: 404 });
     }
 
-    if (session.role === 'client' && session.clientId !== bundle.client.id) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    if (session.role === 'client') {
+      if (!session.clientId || session.clientId !== bundle.client.id) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+      return NextResponse.json({ bundle: toClientTripBundle(bundle) });
     }
 
+    if (session.role === 'partner') {
+      if (!hasPartnerIdentity(session) || !ownsVehicle(session, bundle.vehicle)) {
+        return NextResponse.json({ error: 'Trip not found' }, { status: 404 });
+      }
+      return NextResponse.json({ bundle: toPartnerTripBundle(bundle) });
+    }
+
+    if (session.role !== 'admin') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     return NextResponse.json({ bundle });
   } catch (err) {
     return NextResponse.json(
@@ -68,6 +113,7 @@ export async function PATCH(
         | 'upload_photo'
         | 'driver_checkin'
         | 'record_payment'
+        | 'update_eta'
         | 'add_halting'
         | 'accept_load'
         | 'assign_driver';
@@ -87,6 +133,7 @@ export async function PATCH(
       rail?: PaymentRail;
       amount?: number;
       utrNumber?: string;
+      expectedDeliveryAt?: string;
       clientHaltingDelta?: number;
       truckHaltingDelta?: number;
     };
@@ -102,17 +149,44 @@ export async function PATCH(
       if (!existing) {
         return NextResponse.json({ error: 'Trip not found' }, { status: 404 });
       }
-      if (
+      if (existing.trip.cancellation_status && existing.trip.cancellation_status !== 'ACTIVE') {
+        return NextResponse.json({ error: 'Trips pending or approved for cancellation cannot accept new photos.' }, { status: 409 });
+      }
+      const tokenMatches = Boolean(
         body.driverToken &&
-        existing.trip.driver_token &&
-        body.driverToken !== existing.trip.driver_token
+          body.driverToken === existing.trip.driver_token &&
+          (!session || session.role === 'driver')
+      );
+      const isAdmin = session?.role === 'admin';
+      const isLinkedDriver =
+        session?.role === 'driver' && session.driverTripId === tripId;
+      if (
+        session?.role === 'driver' &&
+        session.driverTripId &&
+        session.driverTripId !== tripId
       ) {
+        return NextResponse.json({ error: 'Driver trip access is not scoped.' }, { status: 403 });
+      }
+      const isFleetOwner =
+        session?.role === 'partner' &&
+        hasPartnerIdentity(session) &&
+        ownsVehicle(session, existing.vehicle);
+      if (!tokenMatches && !isAdmin && !isFleetOwner && !isLinkedDriver) {
         return NextResponse.json({ error: 'Invalid driver link token.' }, { status: 401 });
       }
       const updated = await saveTripPhoto(tripId, body.photoSlot, body.photoUrl);
+      await recordOperationalAudit(req, session, {
+        action: 'TRIP_PHOTO_UPLOADED',
+        entityType: 'trip',
+        entityId: tripId,
+        details: { photoSlot: body.photoSlot },
+      });
       if (!session || session.role === 'driver') {
         const driverTrip = await getDriverTripView(tripId, body.driverToken);
         return NextResponse.json({ driverTrip });
+      }
+      if (session.role === 'partner') {
+        return NextResponse.json({ bundle: toPartnerTripBundle(updated) });
       }
       return NextResponse.json({ bundle: updated });
     }
@@ -122,14 +196,22 @@ export async function PATCH(
       if (!existing) {
         return NextResponse.json({ error: 'Trip not found' }, { status: 404 });
       }
+      if (existing.trip.cancellation_status && existing.trip.cancellation_status !== 'ACTIVE') {
+        return NextResponse.json({ error: 'Trips pending or approved for cancellation cannot accept duty check-ins.' }, { status: 409 });
+      }
       const hasPrivilegedSession =
         session &&
         (session.role === 'admin' ||
-          session.role === 'partner' ||
-          (session.role === 'driver' && !body.driverToken));
+          (session.role === 'partner' &&
+            hasPartnerIdentity(session) &&
+            ownsVehicle(session, existing.vehicle)) ||
+          (session.role === 'driver' &&
+            session.driverTripId === tripId &&
+            !body.driverToken));
       const tokenMatches =
         Boolean(body.driverToken) &&
-        body.driverToken === existing.trip.driver_token;
+        body.driverToken === existing.trip.driver_token &&
+        (!session || session.role === 'driver');
 
       if (!hasPrivilegedSession && !tokenMatches) {
         return NextResponse.json(
@@ -162,6 +244,12 @@ export async function PATCH(
         return NextResponse.json({ error: 'Unsupported checkinType' }, { status: 400 });
       }
 
+      await recordOperationalAudit(req, session, {
+        action: 'DRIVER_CHECKIN',
+        entityType: 'trip',
+        entityId: tripId,
+        details: { checkinType: body.checkinType || 'unknown' },
+      });
       const driverTrip = await getDriverTripView(tripId, body.driverToken);
       return NextResponse.json({ driverTrip });
     }
@@ -174,13 +262,65 @@ export async function PATCH(
       if (!body.vehicle_id) {
         return NextResponse.json({ error: 'vehicle_id required' }, { status: 400 });
       }
+      if (session.role === 'partner') {
+        if (!hasPartnerIdentity(session)) {
+          return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
+        }
+        const [existing, fleetVehicles] = await Promise.all([
+          getTripBundle(tripId, {
+            ownerPan: session.ownerPan,
+            ownerPhone: session.ownerPhone || session.phone,
+            includeUnassigned: true,
+          }),
+          listVehicles({
+            ownerPan: session.ownerPan,
+            ownerPhone: session.ownerPhone || session.phone,
+          }),
+        ]);
+        if (!existing || existing.trip.vehicle_id) {
+          return NextResponse.json({ error: 'Load is no longer available.' }, { status: 409 });
+        }
+        if (!fleetVehicles.some((vehicle) => vehicle.id === body.vehicle_id)) {
+          return NextResponse.json({ error: 'Vehicle does not belong to this fleet.' }, { status: 403 });
+        }
+        if (!session.ownerPan) {
+          return NextResponse.json({ error: 'Partner account is missing its fleet identifier.' }, { status: 403 });
+        }
+        const fleetDrivers = await listDrivers(session.ownerPan);
+        if (
+          !fleetDrivers.some(
+            (driver) =>
+              driver.driver_name === body.driver_name?.trim() &&
+              driver.driver_phone === body.driver_phone?.trim() &&
+              (!driver.assigned_vehicle_id ||
+                driver.assigned_vehicle_id === body.vehicle_id)
+          )
+        ) {
+          return NextResponse.json({ error: 'Driver is not registered to this fleet.' }, { status: 403 });
+        }
+      }
+      if (
+        body.expectedDeliveryAt &&
+        Number.isNaN(Date.parse(body.expectedDeliveryAt))
+      ) {
+        return NextResponse.json({ error: 'Invalid expected delivery time.' }, { status: 400 });
+      }
       const updated = await updateTripKycAndMeta(tripId, {
         vehicle_id: body.vehicle_id,
         driver_name: body.driver_name,
         driver_phone: body.driver_phone,
         driver_dl_no: body.driver_dl_no,
       });
-      return NextResponse.json({ bundle: updated });
+      await recordOperationalAudit(req, session, {
+        action: 'TRIP_LOAD_ACCEPTED',
+        entityType: 'trip',
+        entityId: tripId,
+        details: { vehicleId: body.vehicle_id },
+      });
+      return NextResponse.json({
+        bundle:
+          session.role === 'partner' ? toPartnerTripBundle(updated) : updated,
+      });
     }
 
     if (body.action === 'assign_driver' && (session.role === 'partner' || session.role === 'admin')) {
@@ -191,12 +331,32 @@ export async function PATCH(
         );
       }
       if (session.role === 'partner') {
-        const existing = await getTripBundle(tripId);
-        if (!existing || (session.ownerPan && existing.vehicle?.owner_pan !== session.ownerPan)) {
+        const existing = await getTripBundle(tripId, {
+          ownerPan: session.ownerPan,
+          ownerPhone: session.ownerPhone || session.phone,
+        });
+        if (
+          !hasPartnerIdentity(session) ||
+          !existing ||
+          !ownsVehicle(session, existing.vehicle)
+        ) {
           return NextResponse.json(
             { error: 'You can only assign drivers to your own fleet trips.' },
             { status: 403 }
           );
+        }
+        if (!session.ownerPan) {
+          return NextResponse.json({ error: 'Partner account is missing its fleet identifier.' }, { status: 403 });
+        }
+        const drivers = await listDrivers(session.ownerPan);
+        if (
+          !drivers.some(
+            (driver) =>
+              driver.driver_phone === body.driver_phone?.trim() &&
+              driver.driver_name === body.driver_name?.trim()
+          )
+        ) {
+          return NextResponse.json({ error: 'Driver is not registered to this fleet.' }, { status: 403 });
         }
       }
       const updated = await updateTripKycAndMeta(tripId, {
@@ -204,7 +364,15 @@ export async function PATCH(
         driver_phone: body.driver_phone.trim(),
         driver_dl_no: body.driver_dl_no?.trim().toUpperCase(),
       });
-      return NextResponse.json({ bundle: updated });
+      await recordOperationalAudit(req, session, {
+        action: 'TRIP_DRIVER_ASSIGNED',
+        entityType: 'trip',
+        entityId: tripId,
+      });
+      return NextResponse.json({
+        bundle:
+          session.role === 'partner' ? toPartnerTripBundle(updated) : updated,
+      });
     }
 
     if (session.role !== 'admin') {
@@ -225,6 +393,16 @@ export async function PATCH(
         amount: Number(body.amount),
         utrNumber: body.utrNumber.trim(),
       });
+      await recordOperationalAudit(req, session, {
+        action: 'TRIP_PAYMENT_RECORDED',
+        entityType: 'trip',
+        entityId: tripId,
+        details: {
+          eventType: body.eventType,
+          rail: body.rail || 'MANUAL_NEFT_IMPS',
+          amount: Number(body.amount),
+        },
+      });
       return NextResponse.json({ bundle: updated });
     }
 
@@ -234,6 +412,15 @@ export async function PATCH(
         Number(body.clientHaltingDelta || 0),
         Number(body.truckHaltingDelta || 0)
       );
+      await recordOperationalAudit(req, session, {
+        action: 'TRIP_HALTING_CHARGES_UPDATED',
+        entityType: 'trip',
+        entityId: tripId,
+        details: {
+          clientDelta: Number(body.clientHaltingDelta || 0),
+          truckDelta: Number(body.truckHaltingDelta || 0),
+        },
+      });
       return NextResponse.json({ bundle: updated });
     }
 
@@ -242,7 +429,27 @@ export async function PATCH(
       bolt_seal_number: body.bolt_seal_number,
       eway_bill_no: body.eway_bill_no,
       pod_status: body.pod_status,
+      expected_delivery_at: body.expectedDeliveryAt,
       vehicle_id: body.vehicle_id,
+    });
+    if (body.expectedDeliveryAt) {
+      await enqueueEtaUpdate({
+        tripId,
+        clientId: updated.client.id,
+        lrNumber: updated.trip.lr_number,
+        destination: updated.trip.destination_hub,
+        expectedDeliveryAt: body.expectedDeliveryAt,
+      });
+    }
+    await recordOperationalAudit(req, session, {
+      action: 'TRIP_DETAILS_UPDATED',
+      entityType: 'trip',
+      entityId: tripId,
+      details: {
+        action: body.action || 'update_kyc',
+        podStatus: body.pod_status || null,
+        etaUpdated: Boolean(body.expectedDeliveryAt),
+      },
     });
     return NextResponse.json({ bundle: updated });
   } catch (err) {

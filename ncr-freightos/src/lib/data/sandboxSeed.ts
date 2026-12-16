@@ -1,5 +1,7 @@
 import {
   Client,
+  ClientAccountChangeRequest,
+  ClientLocation,
   FirmSettings,
   HaltingClaim,
   KycChecklistState,
@@ -21,6 +23,8 @@ export interface SandboxDatabase {
   halting_claims: HaltingClaim[];
   quote_leads: QuoteLead[];
   clients: Client[];
+  client_account_change_requests: ClientAccountChangeRequest[];
+  client_locations: ClientLocation[];
   vehicles: Vehicle[];
   trips: Trip[];
   financials: TripFinancials[];
@@ -584,6 +588,8 @@ export function createInitialSandboxDb(): SandboxDatabase {
       },
     ],
     clients,
+    client_account_change_requests: [],
+    client_locations: [],
     vehicles,
     trips,
     financials,

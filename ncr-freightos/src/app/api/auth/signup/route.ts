@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
-  SESSION_COOKIE,
-  signSessionToken,
+  createSessionToken,
+  setSessionCookie,
   verifyFirebaseIdToken,
 } from '@/lib/auth/session';
 import { hashPassword } from '@/lib/auth/password';
+import { consumeAuthRateLimit, recordAuthEvent } from '@/lib/auth/security';
 import {
   createClientRecord,
   createPortalUser,
@@ -41,6 +42,14 @@ const baseSchema = z.object({
 
 export async function POST(req: Request) {
   try {
+    if (!(await consumeAuthRateLimit(req, 'signup-ip', '*', 6, 3600))) {
+      await recordAuthEvent(req, 'SIGNUP', 'THROTTLED', 'ip-limit');
+      return NextResponse.json(
+        { error: 'Too many signup attempts. Try again later.' },
+        { status: 429, headers: { 'Retry-After': '3600' } }
+      );
+    }
+
     const raw = await req.json();
     const parsed = baseSchema.safeParse(raw);
     if (!parsed.success) {
@@ -51,6 +60,23 @@ export async function POST(req: Request) {
     }
 
     const d = parsed.data;
+    if (
+      !(await consumeAuthRateLimit(
+        req,
+        'signup-identity',
+        d.email,
+        4,
+        3600,
+        false
+      ))
+    ) {
+      await recordAuthEvent(req, 'SIGNUP', 'THROTTLED', d.email);
+      return NextResponse.json(
+        { error: 'Too many signup attempts for this account. Try again later.' },
+        { status: 429, headers: { 'Retry-After': '3600' } }
+      );
+    }
+
     const existing = await findPortalUserByEmail(d.email);
     if (existing) {
       return NextResponse.json(
@@ -79,8 +105,15 @@ export async function POST(req: Request) {
     const passwordHash = d.password ? hashPassword(d.password) : null;
 
     if (d.role === 'admin') {
-      const expectedCode = process.env.ADMIN_INVITE_CODE || 'NCR-ADMIN-2026';
+      const expectedCode = process.env.ADMIN_INVITE_CODE?.trim();
+      if (!expectedCode) {
+        return NextResponse.json(
+          { error: 'Admin signup is not configured.' },
+          { status: 503 }
+        );
+      }
       if ((d.inviteCode || '').trim() !== expectedCode) {
+        await recordAuthEvent(req, 'ADMIN_INVITE', 'FAILURE', d.email);
         return NextResponse.json(
           { error: 'Invalid Admin Invite Code.' },
           { status: 403 }
@@ -102,13 +135,10 @@ export async function POST(req: Request) {
         phone: user.phone || undefined,
         isDemo: false,
       };
+      const token = await createSessionToken(session);
+      await recordAuthEvent(req, 'SIGNUP', 'SUCCESS', d.email, session);
       const res = NextResponse.json({ session }, { status: 201 });
-      res.cookies.set(SESSION_COOKIE, signSessionToken(session), {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 7,
-      });
+      setSessionCookie(res, token);
       return res;
     }
 
@@ -162,13 +192,10 @@ export async function POST(req: Request) {
         clientId: client.id,
         isDemo: false,
       };
+      const token = await createSessionToken(session);
+      await recordAuthEvent(req, 'SIGNUP', 'SUCCESS', d.email, session);
       const res = NextResponse.json({ session, client }, { status: 201 });
-      res.cookies.set(SESSION_COOKIE, signSessionToken(session), {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 7,
-      });
+      setSessionCookie(res, token);
       return res;
     }
 
@@ -224,13 +251,10 @@ export async function POST(req: Request) {
       isDemo: false,
     };
 
+    const token = await createSessionToken(session);
+    await recordAuthEvent(req, 'SIGNUP', 'SUCCESS', d.email, session);
     const res = NextResponse.json({ session, vehicle }, { status: 201 });
-    res.cookies.set(SESSION_COOKIE, signSessionToken(session), {
-      httpOnly: true,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 7,
-    });
+    setSessionCookie(res, token);
     return res;
   } catch (err) {
     return NextResponse.json(

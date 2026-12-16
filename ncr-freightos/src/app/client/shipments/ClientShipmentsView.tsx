@@ -6,6 +6,8 @@ import { PodStatus, TripBundle } from '@/types/freight';
 import { formatINR } from '@/lib/utils/compliance';
 import { PhotoLightbox } from '@/components/ui/PhotoLightbox';
 import { PodStatusBadge } from '@/components/ui/StatusBadge';
+import { NotificationPreferences } from '@/app/client/shipments/NotificationPreferences';
+import { TripCancellationRequest } from '@/components/operations/TripCancellationRequest';
 
 const MILESTONES: Array<{ label: string; statuses: PodStatus[] }> = [
   {
@@ -47,6 +49,8 @@ export function ClientShipmentsView({ bundles }: { bundles: TripBundle[] }) {
         </p>
       </div>
 
+      <NotificationPreferences />
+
       <div className="space-y-4">
         {bundles.map((b) => (
           <div
@@ -85,6 +89,12 @@ export function ClientShipmentsView({ bundles }: { bundles: TripBundle[] }) {
                 </div>
               </div>
             </div>
+
+            <TripCancellationRequest
+              tripId={b.trip.id}
+              cancellationStatus={b.trip.cancellation_status}
+              podStatus={b.trip.pod_status}
+            />
 
             {/* 5-Step Shipment Milestone Stepper */}
             <div className="mt-4 grid grid-cols-5 gap-2">

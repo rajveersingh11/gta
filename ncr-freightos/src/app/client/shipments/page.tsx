@@ -1,14 +1,17 @@
 import React from 'react';
+import { redirect } from 'next/navigation';
 import { getServerSession } from '@/lib/auth/session';
-import { listClients, listTripBundles } from '@/lib/data/repository';
+import { listTripBundles } from '@/lib/data/repository';
 import { ClientShipmentsView } from '@/app/client/shipments/ClientShipmentsView';
 
 export const dynamic = 'force-dynamic';
 
 export default async function ClientShipmentsPage() {
-  const [session, clients] = await Promise.all([getServerSession(), listClients()]);
-  const clientId = session?.clientId || clients[0]?.id;
-  const bundles = await listTripBundles({ clientId });
+  const session = await getServerSession();
+  if (!session || session.role !== 'client' || !session.clientId) {
+    redirect('/login?portal=client&next=/client/shipments');
+  }
+  const bundles = await listTripBundles({ clientId: session.clientId });
 
   return <ClientShipmentsView bundles={bundles} />;
 }

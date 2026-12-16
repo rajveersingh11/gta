@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getServerSession } from '@/lib/auth/session';
+import { hasPartnerIdentity } from '@/lib/auth/authorization';
+import { recordOperationalAudit } from '@/lib/audit/operations';
 import {
   createVehicleRecord,
   listVehicles,
@@ -37,16 +39,20 @@ export async function GET() {
     if (session.role === 'driver') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
-    const vehicles = await listVehicles();
     if (session.role === 'partner') {
-      return NextResponse.json({
-        vehicles: vehicles.filter(
-          (v) =>
-            (session.ownerPan && v.owner_pan === session.ownerPan) ||
-            (session.ownerPhone && v.owner_phone === session.ownerPhone)
-        ),
+      if (!hasPartnerIdentity(session)) {
+        return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
+      }
+      const vehicles = await listVehicles({
+        ownerPan: session.ownerPan,
+        ownerPhone: session.ownerPhone || session.phone,
       });
+      return NextResponse.json({ vehicles });
     }
+    if (session.role !== 'admin') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+    const vehicles = await listVehicles();
     return NextResponse.json({ vehicles });
   } catch (err) {
     return NextResponse.json(
@@ -65,6 +71,9 @@ export async function POST(req: Request) {
     if (session.role !== 'admin' && session.role !== 'partner') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
     }
+    if (session.role === 'partner' && !session.ownerPan) {
+      return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
+    }
     const raw = await req.json();
     const parsed = vehicleSchema.safeParse(raw);
     if (!parsed.success) {
@@ -74,12 +83,26 @@ export async function POST(req: Request) {
       );
     }
 
+    const ownerPan = parsed.data.owner_pan.toUpperCase();
+    if (session.role === 'partner' && ownerPan !== session.ownerPan) {
+      return NextResponse.json({ error: 'Cannot register a vehicle for another fleet.' }, { status: 403 });
+    }
     const created = await createVehicleRecord({
       ...parsed.data,
       vehicle_number: parsed.data.vehicle_number.toUpperCase().replace(/\s+/g, ''),
-      owner_pan: parsed.data.owner_pan.toUpperCase(),
+      owner_pan: ownerPan,
+      owner_phone:
+        session.role === 'partner'
+          ? session.ownerPhone || session.phone || parsed.data.owner_phone
+          : parsed.data.owner_phone,
       bank_ifsc: parsed.data.bank_ifsc.toUpperCase(),
       is_blacklisted: false,
+    });
+    await recordOperationalAudit(req, session, {
+      action: 'VEHICLE_CREATED',
+      entityType: 'vehicle',
+      entityId: created.id,
+      details: { vehicleType: created.vehicle_type },
     });
     return NextResponse.json({ vehicle: created }, { status: 201 });
   } catch (err) {
@@ -114,6 +137,16 @@ export async function PATCH(req: Request) {
       rc_verified_mparivahan: body.rc_verified_mparivahan,
       bs6_ncr_compliant: body.bs6_ncr_compliant,
       is_blacklisted: body.is_blacklisted,
+    });
+    await recordOperationalAudit(req, session, {
+      action: 'VEHICLE_COMPLIANCE_UPDATED',
+      entityType: 'vehicle',
+      entityId: updated.id,
+      details: {
+        rcVerified: body.rc_verified_mparivahan ?? null,
+        compliant: body.bs6_ncr_compliant ?? null,
+        blacklisted: body.is_blacklisted ?? null,
+      },
     });
     return NextResponse.json({ vehicle: updated });
   } catch (err) {

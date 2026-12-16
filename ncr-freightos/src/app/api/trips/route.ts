@@ -2,13 +2,22 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getServerSession } from '@/lib/auth/session';
 import {
+  hasPartnerIdentity,
+  toClientTripBundle,
+  toPartnerTripBundle,
+} from '@/lib/auth/authorization';
+import { recordOperationalAudit } from '@/lib/audit/operations';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
+import {
   createTripWithFinancials,
+  getClientLocation,
   getDriverTripView,
   listTripBundles,
 } from '@/lib/data/repository';
 
 const createTripSchema = z.object({
   client_id: z.string().min(1),
+  shipper_location_id: z.string().uuid().optional(),
   vehicle_id: z.string().optional().nullable(),
   driver_name: z.string().min(2),
   driver_phone: z.string().min(10),
@@ -41,76 +50,41 @@ export async function GET(req: Request) {
     const driverTripId = searchParams.get('driverTripId');
 
     if (session.role === 'driver') {
-      if (!driverTripId) {
-        return NextResponse.json({ trips: [] });
+      const requestedTripId = driverTripId || session.driverTripId;
+      const token = searchParams.get('token') || undefined;
+      if (
+        !requestedTripId ||
+        (session.driverTripId && requestedTripId !== session.driverTripId) ||
+        (!session.driverTripId && !token)
+      ) {
+        return NextResponse.json({ error: 'Driver trip access is not scoped.' }, { status: 403 });
       }
-      const view = await getDriverTripView(driverTripId);
+      const view = await getDriverTripView(requestedTripId, token);
       return NextResponse.json({ trips: view ? [view] : [] });
     }
 
     if (session.role === 'client') {
+      if (!session.clientId) {
+        return NextResponse.json({ error: 'Client account is not linked.' }, { status: 403 });
+      }
       const bundles = await listTripBundles({
         clientId: session.clientId,
       });
-      // Clients see freight billing & photos, never internal truck hire / margin
-      const sanitized = bundles.map((b) => ({
-        trip: b.trip,
-        client: b.client,
-        vehicle: b.vehicle
-          ? {
-              vehicle_number: b.vehicle.vehicle_number,
-              vehicle_type: b.vehicle.vehicle_type,
-              rc_verified_mparivahan: b.vehicle.rc_verified_mparivahan,
-              bs6_ncr_compliant: b.vehicle.bs6_ncr_compliant,
-            }
-          : null,
-        financials: {
-          invoice_no: b.financials.invoice_no,
-          invoice_date: b.financials.invoice_date,
-          due_date: b.financials.due_date,
-          client_freight: b.financials.client_freight,
-          client_halting: b.financials.client_halting,
-          extra_charges: b.financials.extra_charges,
-          total_client_bill: b.financials.total_client_bill,
-          client_adv_recd: b.financials.client_adv_recd,
-          client_bal_recd: b.financials.client_bal_recd,
-          client_pending: b.financials.client_pending,
-        },
-      }));
+      const sanitized = bundles.map(toClientTripBundle);
       return NextResponse.json({ bundles: sanitized });
     }
 
     if (session.role === 'partner') {
-      const bundles = await listTripBundles();
-      // Partners see open spot loads (unassigned) + their own assigned trips (no client freight!)
-      const partnerBundles = bundles
-        .filter(
-          (b) =>
-            !b.trip.vehicle_id ||
-            (session.ownerPan && b.vehicle?.owner_pan === session.ownerPan) ||
-            (session.ownerPhone && b.vehicle?.owner_phone === session.ownerPhone)
-        )
-        .map((b) => ({
-          trip: b.trip,
-          client: {
-            company_name: b.client.company_name,
-            industrial_hub: b.client.industrial_hub,
-          },
-          vehicle: b.vehicle,
-          financials: {
-            truck_hire: b.financials.truck_hire,
-            truck_halting: b.financials.truck_halting,
-            total_truck_pay: b.financials.total_truck_pay,
-            truck_adv_paid: b.financials.truck_adv_paid,
-            truck_bal_paid: b.financials.truck_bal_paid,
-            truck_pending: b.financials.truck_pending,
-            client_adv_ready:
-              b.financials.client_adv_recd >= Math.round(b.financials.truck_hire * 0.8),
-          },
-          payment_events: b.payment_events.filter((e) =>
-            e.event_type.startsWith('TRUCK_')
-          ),
-        }));
+      if (!hasPartnerIdentity(session)) {
+        return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
+      }
+      const partnerBundles = (
+        await listTripBundles({
+          ownerPan: session.ownerPan,
+          ownerPhone: session.ownerPhone || session.phone,
+          includeUnassigned: true,
+        })
+      ).map(toPartnerTripBundle);
       return NextResponse.json({ bundles: partnerBundles });
     }
 
@@ -133,6 +107,15 @@ export async function POST(req: Request) {
     if (session.role !== 'admin' && session.role !== 'client') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
     }
+    const limit = session.role === 'client' ? 20 : 100;
+    const limited = await enforceApiRateLimit(
+      req,
+      'trip-create',
+      session.uid,
+      limit,
+      3600
+    );
+    if (limited) return limited;
 
     const raw = await req.json();
     const parsed = createTripSchema.safeParse(raw);
@@ -144,13 +127,30 @@ export async function POST(req: Request) {
     }
 
     const data = parsed.data;
-    if (session.role === 'client' && session.clientId && data.client_id !== session.clientId) {
-      return NextResponse.json({ error: 'Cannot book for another client' }, { status: 403 });
+    if (session.role === 'client') {
+      if (!session.clientId || data.client_id !== session.clientId) {
+        return NextResponse.json({ error: 'Cannot book for another client' }, { status: 403 });
+      }
+    }
+    if (
+      data.shipper_location_id &&
+      !(await getClientLocation(data.shipper_location_id, data.client_id))
+    ) {
+      return NextResponse.json({ error: 'Pickup location does not belong to this client.' }, { status: 400 });
     }
 
     const bundle = await createTripWithFinancials({
       ...data,
       truck_hire: session.role === 'client' ? Math.round(data.client_freight * 0.9) : data.truck_hire,
+    });
+    await recordOperationalAudit(req, session, {
+      action: 'TRIP_CREATED',
+      entityType: 'trip',
+      entityId: bundle.trip.id,
+      details: {
+        lrNumber: bundle.trip.lr_number,
+        createdByRole: session.role,
+      },
     });
     return NextResponse.json({ bundle }, { status: 201 });
   } catch (err) {
