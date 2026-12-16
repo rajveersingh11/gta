@@ -21,6 +21,7 @@ import {
   UserRoundCog,
   PackagePlus,
   PackageSearch,
+  Repeat,
   Truck,
   Users,
 } from 'lucide-react';
@@ -40,6 +41,7 @@ const ICON_MAP = {
   accountChanges: UserRoundCog,
   users: Users,
   book: PackagePlus,
+  repeat: Repeat,
   shipments: Truck,
   vault: FileCheck2,
   loads: PackageSearch,

@@ -85,7 +85,7 @@ async function run() {
     );
     assert.equal(unauthNotificationPreferences.res.status, 403);
     const unauthClientLocations = await fetchText('/api/client/locations');
-    assert.equal(unauthClientLocations.res.status, 403);
+    assert.equal(unauthClientLocations.res.status, 401);
     const unauthClientAccountChanges = await fetchText('/api/client/account-change-requests');
     assert.equal(unauthClientAccountChanges.res.status, 403);
     const unauthAdminAccountChanges = await fetchText('/api/admin/account-change-requests');
@@ -979,6 +979,257 @@ async function run() {
     assert.equal(sealDrvJson.client_freight, undefined);
     assert.equal(sealDrvJson.truck_hire, undefined);
     console.log('✓ Driver Duty Check-In, Token Guard & Zero-Rate Projection verified');
+
+    // 12. Wave C: Recurring Bookings, Location Management, Invoice Disputes & Exceptions
+    const waveClientLogin = await fetchText('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'client@apexauto.in',
+        password: 'Client@123',
+        portalRole: 'client',
+      }),
+    });
+    assert.equal(waveClientLogin.res.status, 200, `Apex re-login failed: ${waveClientLogin.text}`);
+    const apexCookie = extractCookie(waveClientLogin.res);
+
+    const recUnauth = await fetchText('/api/client/recurring-bookings');
+    assert.equal(recUnauth.res.status, 401);
+    const recAdmin = await fetchText('/api/client/recurring-bookings', {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(recAdmin.res.status, 403);
+
+    const recCreate = await fetchText('/api/client/recurring-bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        title: 'Weekly Noida to Pune Auto Run',
+        vehicleType: '20ft Closed',
+        originHub: 'Noida Sector 63, UP',
+        destinationHub: 'Pune Chakan, MH',
+        consigneeName: 'Apex Pune Assembly',
+        goodsDescription: 'Finished Auto Parts',
+        chargedWeightKg: 5800,
+        clientFreight: 42000,
+        frequency: 'WEEKLY',
+        dayOfWeek: 2,
+        nextRunDate: '2026-12-22',
+      }),
+    });
+    assert.equal(recCreate.res.status, 201, `Recurring create failed: ${recCreate.text}`);
+    const createdTpl = JSON.parse(recCreate.text).template;
+    assert.equal(createdTpl.truck_hire, undefined, 'Must not leak truck_hire to client');
+
+    const recRun1 = await fetchText('/api/client/recurring-bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        action: 'run_now',
+        templateId: createdTpl.id,
+        runDate: '2026-12-16',
+      }),
+    });
+    assert.equal(recRun1.res.status, 201, `Recurring run_now failed: ${recRun1.text}`);
+
+    const recRunDup = await fetchText('/api/client/recurring-bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        action: 'run_now',
+        templateId: createdTpl.id,
+        runDate: '2026-12-16',
+      }),
+    });
+    assert.equal(recRunDup.res.status, 409, 'Duplicate same-day run must return 409');
+
+    const recPause = await fetchText('/api/client/recurring-bookings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({ templateId: createdTpl.id, status: 'PAUSED' }),
+    });
+    assert.equal(recPause.res.status, 200);
+    assert.equal(JSON.parse(recPause.text).template.status, 'PAUSED');
+
+    const recPausedRun = await fetchText('/api/client/recurring-bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        action: 'run_now',
+        templateId: createdTpl.id,
+        runDate: '2026-12-17',
+      }),
+    });
+    assert.equal(recPausedRun.res.status, 409, 'Paused template run must return 409');
+
+    // Location edit, default toggle, duplicate guard & delete
+    const badPhoneLoc = await fetchText('/api/client/locations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        name: 'Bad Phone Gate',
+        address: 'Plot 9, Industrial Area',
+        city: 'Noida',
+        contactPhone: 'abc',
+      }),
+    });
+    assert.equal(badPhoneLoc.res.status, 400);
+
+    const locACreate = await fetchText('/api/client/locations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        name: 'Gate North A',
+        address: 'Plot 12, Sector 63',
+        city: 'Noida',
+        contactPhone: '+919810112233',
+        isDefault: true,
+      }),
+    });
+    assert.equal(locACreate.res.status, 201, `locA failed: ${locACreate.text}`);
+    const locA = JSON.parse(locACreate.text).location;
+    assert.equal(locA.is_default, true);
+
+    const locADup = await fetchText('/api/client/locations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        name: 'gate north a',
+        address: 'Plot 13, Sector 63',
+        city: 'Noida',
+      }),
+    });
+    assert.equal(locADup.res.status, 409, 'Duplicate location name must return 409');
+
+    const locBCreate = await fetchText('/api/client/locations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        name: 'Gate South B',
+        address: 'Plot 44, Sector 64',
+        city: 'Noida',
+        isDefault: true,
+      }),
+    });
+    assert.equal(locBCreate.res.status, 201);
+    const locListAfter = await fetchText('/api/client/locations', {
+      headers: { cookie: apexCookie },
+    });
+    const locsAfter = JSON.parse(locListAfter.text).locations;
+    assert.equal(
+      locsAfter.find((l) => l.id === locA.id)?.is_default,
+      false,
+      'Previous default must clear when new default is set'
+    );
+
+    const locAPatch = await fetchText(`/api/client/locations/${locA.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({ name: 'Gate North A Updated' }),
+    });
+    assert.equal(locAPatch.res.status, 200);
+    assert.equal(JSON.parse(locAPatch.text).location.name, 'Gate North A Updated');
+
+    const locADel = await fetchText(`/api/client/locations/${locA.id}`, {
+      method: 'DELETE',
+      headers: { cookie: apexCookie },
+    });
+    assert.equal(locADel.res.status, 200);
+    assert.equal(JSON.parse(locADel.text).action, 'deleted');
+
+    // Invoice search, dispute cross-client 404, open/resolve & exception feed
+    const invSearch = await fetchText('/api/client/invoices?q=GTA/26-27/0001', {
+      headers: { cookie: apexCookie },
+    });
+    assert.equal(invSearch.res.status, 200);
+    const invJson = JSON.parse(invSearch.text);
+    assert.ok(invJson.invoices.length >= 1);
+    assert.equal(invJson.invoices[0].truck_hire, undefined);
+    assert.equal(invJson.invoices[0].gross_profit, undefined);
+
+    const nehaLogin2 = await fetchText('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: `neha-${TEST_SUFFIX}@testfactory.in`,
+        password: 'Password123',
+        portalRole: 'client',
+      }),
+    });
+    assert.equal(nehaLogin2.res.status, 200);
+    const nehaCookie2 = extractCookie(nehaLogin2.res);
+
+    const crossDispute = await fetchText('/api/client/invoices/dispute', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: nehaCookie2 },
+      body: JSON.stringify({
+        tripId: '33333333-3333-4333-8333-333333333301',
+        reason: 'Cross-tenant attempt should fail with 404.',
+      }),
+    });
+    assert.equal(crossDispute.res.status, 404, 'Cross-client invoice dispute must return 404');
+
+    const openDispute = await fetchText('/api/client/invoices/dispute', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        tripId: '33333333-3333-4333-8333-333333333301',
+        reason: 'Halting detention hours differ from factory gate slip.',
+      }),
+    });
+    assert.equal(openDispute.res.status, 201, `Open dispute failed: ${openDispute.text}`);
+    const disputeRecord = JSON.parse(openDispute.text).dispute;
+
+    const dupDispute = await fetchText('/api/client/invoices/dispute', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        tripId: '33333333-3333-4333-8333-333333333301',
+        reason: 'Second open dispute should be blocked.',
+      }),
+    });
+    assert.equal(dupDispute.res.status, 409);
+
+    const disputedInv = await fetchText('/api/client/invoices?status=DISPUTED', {
+      headers: { cookie: apexCookie },
+    });
+    assert.equal(disputedInv.res.status, 200);
+    assert.ok(
+      JSON.parse(disputedInv.text).invoices.some(
+        (i) => i.tripId === '33333333-3333-4333-8333-333333333301' && i.status === 'DISPUTED'
+      )
+    );
+
+    const excRes = await fetchText('/api/client/exceptions', {
+      headers: { cookie: apexCookie },
+    });
+    assert.equal(excRes.res.status, 200);
+    assert.ok(
+      JSON.parse(excRes.text).notices.some((n) => n.type === 'INVOICE_DISPUTE_OPEN'),
+      'Expected INVOICE_DISPUTE_OPEN notice in /api/client/exceptions'
+    );
+
+    const resolveDispute = await fetchText('/api/admin/invoices/dispute', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        disputeId: disputeRecord.id,
+        decision: 'RESOLVED',
+        resolutionNote: 'Verified gate slip and adjusted halting note.',
+      }),
+    });
+    assert.equal(resolveDispute.res.status, 200);
+    const dupResolve = await fetchText('/api/admin/invoices/dispute', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        disputeId: disputeRecord.id,
+        decision: 'DISMISSED',
+        resolutionNote: 'Should fail on already closed dispute.',
+      }),
+    });
+    assert.equal(dupResolve.res.status, 409);
+    console.log('✓ Wave C: Recurring Bookings, Locations, Invoice Disputes & Exceptions verified');
 
     console.log('\nALL AUTH, STORAGE, HALTING, WEBSITE, AND PORTAL CHECKS PASSED!');
   } finally {

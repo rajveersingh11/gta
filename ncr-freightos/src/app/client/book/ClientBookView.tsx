@@ -80,7 +80,15 @@ export function ClientBookView({
       .then(async (response) => {
         const result = (await response.json()) as { locations?: ClientLocation[]; error?: string };
         if (!response.ok) throw new Error(result.error || 'Unable to load saved pickup locations.');
-        if (active) setLocations(result.locations || []);
+        if (active) {
+          const loaded = result.locations || [];
+          setLocations(loaded);
+          const defaultLoc = loaded.find((loc) => loc.is_default);
+          if (defaultLoc) {
+            setSelectedLocationId(defaultLoc.id);
+            setOriginHub(`${defaultLoc.name}, ${defaultLoc.address}, ${defaultLoc.city}`);
+          }
+        }
       })
       .catch((error: unknown) => {
         if (active) {
@@ -267,7 +275,7 @@ export function ClientBookView({
                 <option value="">Use or enter a one-time pickup address</option>
                 {locations.map((location) => (
                   <option key={location.id} value={location.id}>
-                    {location.name} — {location.city}
+                    {location.name} — {location.city}{location.is_default ? ' (Default)' : ''}
                   </option>
                 ))}
               </select>

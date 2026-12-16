@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  CloudOff,
   FileText,
   Film,
   Lock,
@@ -15,7 +16,9 @@ import {
   Navigation,
   Phone,
   Printer,
+  RefreshCw,
   ShieldCheck,
+  Trash2,
   Truck,
   ZoomIn,
 } from 'lucide-react';
@@ -26,6 +29,14 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { PhotoLightbox } from '@/components/ui/PhotoLightbox';
 import { FlowVideoPlayer } from '@/components/ui/FlowVideoPlayer';
 import { FLOW_MEDIA_ASSETS } from '@/lib/constants/mediaAssets';
+import {
+  enqueueDriverAction,
+  isNetworkOfflineError,
+  listQueuedDriverActions,
+  OfflineDriverQueueItem,
+  removeQueuedDriverAction,
+  updateQueuedDriverAction,
+} from '@/lib/offline/driverQueue';
 
 type PhotoSlot = 'empty' | 'loading_50' | 'loading_100' | 'seal' | 'pod';
 type DriverTab = 'duty' | 'photos' | 'docs';
@@ -101,6 +112,7 @@ function formatShortTime(iso?: string | null): string | null {
     month: 'short',
     hour: '2-digit',
     minute: '2-digit',
+    timeZone: 'Asia/Kolkata',
   });
 }
 
@@ -119,6 +131,11 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
   const [locationError, setLocationError] = useState('');
   const locationWatchId = useRef<number | null>(null);
   const locationLastSentAt = useRef(0);
+  const [queuedItems, setQueuedItems] = useState<OfflineDriverQueueItem[]>([]);
+  const [queueUnavailable, setQueueUnavailable] = useState(false);
+  const [syncingQueue, setSyncingQueue] = useState(false);
+  const [isOnline, setIsOnline] = useState(true);
+  const syncQueueRef = useRef<() => Promise<void>>(async () => {});
 
   const completedCount = UPLOAD_STEPS.filter((s) => Boolean(trip[s.field])).length;
   const pct = Math.round((completedCount / UPLOAD_STEPS.length) * 100);
@@ -134,12 +151,31 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
   );
 
   useEffect(() => {
+    let active = true;
+    const syncOnlineStatus = () => {
+      if (!active) return;
+      setIsOnline(navigator.onLine);
+      if (navigator.onLine) {
+        void syncQueueRef.current();
+      }
+    };
+    listQueuedDriverActions(trip.id).then((res) => {
+      if (!active) return;
+      setQueuedItems(res.items);
+      setQueueUnavailable(Boolean(res.unavailable));
+      setIsOnline(navigator.onLine);
+    });
+    window.addEventListener('online', syncOnlineStatus);
+    window.addEventListener('offline', syncOnlineStatus);
     return () => {
+      active = false;
+      window.removeEventListener('online', syncOnlineStatus);
+      window.removeEventListener('offline', syncOnlineStatus);
       if (locationWatchId.current !== null && navigator.geolocation) {
         navigator.geolocation.clearWatch(locationWatchId.current);
       }
     };
-  }, []);
+  }, [trip.id]);
 
   function getCurrentPosition(): Promise<GeolocationPosition> {
     return new Promise((resolve, reject) => {
@@ -258,13 +294,169 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
     }
   }
 
+  async function refreshQueue() {
+    const res = await listQueuedDriverActions(trip.id);
+    setQueuedItems(res.items);
+    setQueueUnavailable(Boolean(res.unavailable));
+  }
+
+  async function syncOfflineQueue() {
+    if (syncingQueue || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+    setSyncingQueue(true);
+    try {
+      const { items } = await listQueuedDriverActions(trip.id);
+      const driverToken = getDriverTokenFromUrl();
+      let syncedCount = 0;
+      let conflictCount = 0;
+
+      for (const item of items) {
+        if (item.status === 'CONFLICT') continue;
+        try {
+          if (item.actionType === 'driver_checkin' && item.checkinType) {
+            const res = await fetch(`/api/trips/${trip.id}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'driver_checkin',
+                checkinType: item.checkinType,
+                bolt_seal_number:
+                  item.checkinType === 'confirm_seal' ? item.boltSealNumber : undefined,
+                driverToken: item.driverToken || driverToken,
+              }),
+            });
+            const json = (await res.json()) as { driverTrip?: DriverTripView; error?: string };
+            if (res.status === 409 || res.status === 404 || res.status === 410) {
+              await updateQueuedDriverAction({
+                ...item,
+                attempts: item.attempts + 1,
+                status: 'CONFLICT',
+                lastError: json.error || 'Trip state changed on server; discard or re-submit.',
+              });
+              conflictCount += 1;
+              continue;
+            }
+            if (!res.ok || !json.driverTrip) {
+              throw new Error(json.error || 'Failed to sync check-in.');
+            }
+            setTrip(json.driverTrip);
+            await removeQueuedDriverAction(item.clientActionId);
+            syncedCount += 1;
+          } else if (
+            item.actionType === 'upload_photo' &&
+            item.photoSlot &&
+            item.photoBytes
+          ) {
+            const file = new File(
+              [item.photoBytes],
+              item.photoFileName || `${item.photoSlot}.jpg`,
+              { type: item.photoMimeType || 'image/jpeg' }
+            );
+            const form = new FormData();
+            form.append('file', file);
+            form.append('bucket', 'pod-photos');
+            form.append('key', item.photoSlot);
+            form.append('tripId', trip.id);
+            if (item.driverToken || driverToken) {
+              form.append('driverToken', item.driverToken || driverToken || '');
+            }
+            const uploadRes = await fetch('/api/storage/upload', {
+              method: 'POST',
+              body: form,
+            });
+            const uploadJson = (await uploadRes.json()) as {
+              storageRef?: string;
+              error?: string;
+            };
+            if (!uploadRes.ok || !uploadJson.storageRef) {
+              throw new Error(uploadJson.error || 'Storage upload failed');
+            }
+            const res = await fetch(`/api/trips/${trip.id}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'upload_photo',
+                photoSlot: item.photoSlot,
+                photoUrl: uploadJson.storageRef,
+                driverToken: item.driverToken || driverToken,
+              }),
+            });
+            const json = (await res.json()) as { driverTrip?: DriverTripView; error?: string };
+            if (res.status === 409 || res.status === 404 || res.status === 410) {
+              await updateQueuedDriverAction({
+                ...item,
+                attempts: item.attempts + 1,
+                status: 'CONFLICT',
+                lastError: json.error || 'Trip state changed on server; discard or re-submit.',
+              });
+              conflictCount += 1;
+              continue;
+            }
+            if (!res.ok || !json.driverTrip) {
+              throw new Error(json.error || 'Failed to sync photo.');
+            }
+            setTrip(json.driverTrip);
+            if (item.photoSizeKb) {
+              setCompressedSizes((prev) => ({ ...prev, [item.photoSlot!]: item.photoSizeKb! }));
+            }
+            await removeQueuedDriverAction(item.clientActionId);
+            syncedCount += 1;
+          }
+        } catch (err) {
+          await updateQueuedDriverAction({
+            ...item,
+            attempts: item.attempts + 1,
+            status: 'FAILED',
+            lastError: err instanceof Error ? err.message : 'Sync failed',
+          });
+        }
+      }
+      await refreshQueue();
+      if (syncedCount > 0) {
+        pushToast(`Synced ${syncedCount} queued offline update${syncedCount === 1 ? '' : 's'}.`, 'success');
+      }
+      if (conflictCount > 0) {
+        pushToast(
+          `${conflictCount} queued update${conflictCount === 1 ? '' : 's'} conflicted with trip state. Review and discard.`,
+          'error'
+        );
+      }
+    } finally {
+      setSyncingQueue(false);
+    }
+  }
+
+  useEffect(() => {
+    syncQueueRef.current = syncOfflineQueue;
+  });
+
+  async function discardQueuedItem(clientActionId: string) {
+    await removeQueuedDriverAction(clientActionId);
+    await refreshQueue();
+    pushToast('Discarded queued offline item.', 'success');
+  }
+
   async function handleFileSelect(slot: PhotoSlot, file: File | undefined) {
     if (!file) return;
     setUploadingSlot(slot);
+    let compressed: File | null = null;
+    const driverToken = getDriverTokenFromUrl();
     try {
-      const compressed = await compressDriverPhoto(file);
+      compressed = await compressDriverPhoto(file);
       const sizeKb = Math.round(compressed.size / 1024);
-      const driverToken = getDriverTokenFromUrl();
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await enqueueDriverAction({
+          tripId: trip.id,
+          actionType: 'upload_photo',
+          driverToken,
+          expectedPodStatus: trip.pod_status,
+          photoSlot: slot,
+          photoFile: compressed,
+        });
+        await refreshQueue();
+        pushToast(`Offline: ${slot.toUpperCase()} (${sizeKb} KB) queued for sync.`, 'success');
+        return;
+      }
 
       const form = new FormData();
       form.append('file', compressed);
@@ -308,6 +500,27 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
         'success'
       );
     } catch (err) {
+      if (compressed && isNetworkOfflineError(err)) {
+        try {
+          await enqueueDriverAction({
+            tripId: trip.id,
+            actionType: 'upload_photo',
+            driverToken,
+            expectedPodStatus: trip.pod_status,
+            photoSlot: slot,
+            photoFile: compressed,
+          });
+          await refreshQueue();
+          pushToast(`Network lost: ${slot.toUpperCase()} queued for sync.`, 'success');
+          return;
+        } catch (queueErr) {
+          pushToast(
+            queueErr instanceof Error ? queueErr.message : 'Unable to queue photo offline.',
+            'error'
+          );
+          return;
+        }
+      }
       pushToast(err instanceof Error ? err.message : 'Photo upload failed', 'error');
     } finally {
       setUploadingSlot(null);
@@ -320,8 +533,22 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
   ) {
     if (e) e.preventDefault();
     setCheckinBusy(checkinType);
+    const driverToken = getDriverTokenFromUrl();
     try {
-      const driverToken = getDriverTokenFromUrl();
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await enqueueDriverAction({
+          tripId: trip.id,
+          actionType: 'driver_checkin',
+          driverToken,
+          expectedPodStatus: trip.pod_status,
+          checkinType,
+          boltSealNumber: checkinType === 'confirm_seal' ? sealInput : undefined,
+        });
+        await refreshQueue();
+        pushToast('Offline: duty check-in queued for sync.', 'success');
+        return;
+      }
+
       const res = await fetch(`/api/trips/${trip.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -349,6 +576,27 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
         'success'
       );
     } catch (err) {
+      if (isNetworkOfflineError(err)) {
+        try {
+          await enqueueDriverAction({
+            tripId: trip.id,
+            actionType: 'driver_checkin',
+            driverToken,
+            expectedPodStatus: trip.pod_status,
+            checkinType,
+            boltSealNumber: checkinType === 'confirm_seal' ? sealInput : undefined,
+          });
+          await refreshQueue();
+          pushToast('Network lost: duty check-in queued for sync.', 'success');
+          return;
+        } catch (queueErr) {
+          pushToast(
+            queueErr instanceof Error ? queueErr.message : 'Unable to queue check-in offline.',
+            'error'
+          );
+          return;
+        }
+      }
       pushToast(err instanceof Error ? err.message : 'Check-in failed', 'error');
     } finally {
       setCheckinBusy(null);
@@ -466,6 +714,73 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
         </div>
       </div>
 
+      {/* Offline & Pending Sync Queue Banner */}
+      {(!isOnline || queueUnavailable || queuedItems.length > 0) && (
+        <div
+          role="status"
+          className="space-y-2 rounded-2xl border border-amber-400 bg-amber-950/90 p-3.5 text-xs text-amber-100 print:hidden"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-bold">
+              <CloudOff className="h-4 w-4 text-[#f4d06f]" />
+              {!isOnline
+                ? 'Offline Mode — check-ins & photos queue locally (GPS stays online-only)'
+                : `Pending Sync: ${queuedItems.length}`}
+            </span>
+            {queuedItems.length > 0 && isOnline && (
+              <button
+                type="button"
+                disabled={syncingQueue}
+                onClick={() => void syncOfflineQueue()}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#e85d3f] px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${syncingQueue ? 'animate-spin' : ''}`} />
+                {syncingQueue ? 'Syncing...' : 'Sync Now'}
+              </button>
+            )}
+          </div>
+          {queueUnavailable && (
+            <p className="text-[11px] text-amber-200">
+              Browser offline storage is unavailable; keep a live connection before submitting updates.
+            </p>
+          )}
+          {queuedItems.length > 0 && (
+            <ul className="space-y-1.5">
+              {queuedItems.map((item) => (
+                <li
+                  key={item.clientActionId}
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                    item.status === 'CONFLICT'
+                      ? 'border-red-400 bg-red-950/80 text-red-100'
+                      : 'border-amber-700 bg-stone-900/70'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <span className="font-mono font-bold">
+                      {item.actionType === 'upload_photo'
+                        ? `PHOTO:${item.photoSlot?.toUpperCase()} (${item.photoSizeKb || 0} KB)`
+                        : `CHECKIN:${item.checkinType?.toUpperCase()}`}
+                    </span>
+                    <span className="ml-2 text-amber-300">[{item.status}]</span>
+                    {item.lastError && (
+                      <div className="truncate text-[10px] text-red-200">{item.lastError}</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Discard queued item"
+                    onClick={() => void discardQueuedItem(item.clientActionId)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-stone-600 px-2 py-0.5 text-[10px] font-bold text-stone-200 hover:border-red-400 hover:text-red-200"
+                  >
+                    <Trash2 className="h-3 w-3" /> Discard
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {/* TAB 1: DUTY CHECK-INS, ROUTE & SEAL */}
       {activeTab === 'duty' && (
         <div className="space-y-3.5 print:hidden">
@@ -491,7 +806,7 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
                 <div className="font-bold text-white">{trip.destination_hub}</div>
                 {trip.expected_delivery_at && (
                   <div className="mt-0.5 font-mono text-[11px] text-[#f4d06f]">
-                    ETA: {new Date(trip.expected_delivery_at).toLocaleString('en-IN')} (
+                    ETA: {new Date(trip.expected_delivery_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} (
                     {trip.eta_source === 'GPS_ESTIMATE' ? 'GPS Estimate' : 'Manual ETA'})
                   </div>
                 )}

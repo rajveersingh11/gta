@@ -10,6 +10,8 @@ import {
   DriverTripView,
   FirmSettings,
   HaltingClaim,
+  InvoiceDispute,
+  InvoiceDisputeStatus,
   KycChecklistState,
   PartnerDriver,
   PaymentEvent,
@@ -19,6 +21,9 @@ import {
   PortalUser,
   PublicTrackStatus,
   QuoteLead,
+  RecurringBookingFrequency,
+  RecurringBookingStatus,
+  RecurringBookingTemplate,
   Trip,
   TripBundle,
   TripFinancials,
@@ -68,6 +73,14 @@ function readSandboxDb(): SandboxDatabase {
       }
       if (!parsed.client_account_change_requests) {
         parsed.client_account_change_requests = [];
+        writeSandboxDb(parsed);
+      }
+      if (!parsed.recurring_booking_templates) {
+        parsed.recurring_booking_templates = [];
+        writeSandboxDb(parsed);
+      }
+      if (!parsed.invoice_disputes) {
+        parsed.invoice_disputes = [];
         writeSandboxDb(parsed);
       }
       return parsed;
@@ -329,14 +342,63 @@ export async function resolveClientAccountChangeRequest(input: {
   return data as ClientAccountChangeRequest;
 }
 
-export async function listClientLocations(clientId: string): Promise<ClientLocation[]> {
-  if (!isSupabaseAdminConfigured()) {
-    return readSandboxDb().client_locations.filter((location) => location.client_id === clientId);
+function createConflictError(message: string): Error & { status: number } {
+  const err = new Error(message) as Error & { status: number };
+  err.status = 409;
+  return err;
+}
+
+export function advanceRecurringRunDate(
+  dateStr: string,
+  frequency: RecurringBookingFrequency,
+  dayOfMonth?: number | null
+): string {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? new Date(`${dateStr}T00:00:00.000Z`)
+    : new Date();
+  if (frequency === 'DAILY') {
+    base.setUTCDate(base.getUTCDate() + 1);
+  } else if (frequency === 'WEEKLY') {
+    base.setUTCDate(base.getUTCDate() + 7);
+  } else if (frequency === 'BIWEEKLY') {
+    base.setUTCDate(base.getUTCDate() + 14);
+  } else if (frequency === 'MONTHLY') {
+    const year = base.getUTCFullYear();
+    const month = base.getUTCMonth() + 1;
+    const targetDay = Math.min(Math.max(dayOfMonth || base.getUTCDate(), 1), 28);
+    const next = new Date(Date.UTC(year, month, targetDay));
+    return next.toISOString().slice(0, 10);
   }
-  const { data, error } = await createSupabaseAdminClient()
+  return base.toISOString().slice(0, 10);
+}
+
+export async function listClientLocations(
+  clientId: string,
+  options?: { includeArchived?: boolean }
+): Promise<ClientLocation[]> {
+  const includeArchived = Boolean(options?.includeArchived);
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb()
+      .client_locations.filter(
+        (location) =>
+          location.client_id === clientId && (includeArchived || !location.is_archived)
+      )
+      .sort((a, b) => {
+        if (Boolean(b.is_default) !== Boolean(a.is_default)) {
+          return b.is_default ? 1 : -1;
+        }
+        return a.created_at.localeCompare(b.created_at);
+      });
+  }
+  let query = createSupabaseAdminClient()
     .from('client_locations')
     .select('*')
-    .eq('client_id', clientId)
+    .eq('client_id', clientId);
+  if (!includeArchived) {
+    query = query.eq('is_archived', false);
+  }
+  const { data, error } = await query
+    .order('is_default', { ascending: false })
     .order('created_at', { ascending: true });
   if (error) throw new Error(error.message);
   return (data || []) as ClientLocation[];
@@ -345,10 +407,28 @@ export async function listClientLocations(clientId: string): Promise<ClientLocat
 export async function createClientLocation(
   input: Omit<ClientLocation, 'id' | 'created_at'>
 ): Promise<ClientLocation> {
+  const normalizedName = input.name.trim().toLowerCase();
   if (!isSupabaseAdminConfigured()) {
     const db = readSandboxDb();
+    const dup = db.client_locations.find(
+      (loc) =>
+        loc.client_id === input.client_id &&
+        !loc.is_archived &&
+        loc.name.trim().toLowerCase() === normalizedName
+    );
+    if (dup) {
+      throw createConflictError(`A pickup location named "${input.name.trim()}" already exists.`);
+    }
+    const isDefault = Boolean(input.is_default) && !input.is_archived;
+    if (isDefault) {
+      db.client_locations = db.client_locations.map((loc) =>
+        loc.client_id === input.client_id ? { ...loc, is_default: false } : loc
+      );
+    }
     const record: ClientLocation = {
       ...input,
+      is_default: isDefault,
+      is_archived: Boolean(input.is_archived),
       id: crypto.randomUUID(),
       created_at: new Date().toISOString(),
     };
@@ -356,13 +436,201 @@ export async function createClientLocation(
     writeSandboxDb(db);
     return record;
   }
-  const { data, error } = await createSupabaseAdminClient()
+  const sb = createSupabaseAdminClient();
+  const { data: existing } = await sb
     .from('client_locations')
-    .insert(input)
+    .select('id, name')
+    .eq('client_id', input.client_id)
+    .eq('is_archived', false);
+  if (
+    (existing || []).some((row) => String(row.name || '').trim().toLowerCase() === normalizedName)
+  ) {
+    throw createConflictError(`A pickup location named "${input.name.trim()}" already exists.`);
+  }
+  const isDefault = Boolean(input.is_default) && !input.is_archived;
+  if (isDefault) {
+    await sb
+      .from('client_locations')
+      .update({ is_default: false })
+      .eq('client_id', input.client_id)
+      .eq('is_default', true);
+  }
+  const { data, error } = await sb
+    .from('client_locations')
+    .insert({
+      ...input,
+      is_default: isDefault,
+      is_archived: Boolean(input.is_archived),
+    })
     .select('*')
     .single();
-  if (error) throw new Error(error.message);
+  if (error) {
+    if (error.code === '23505') {
+      throw createConflictError('A default or duplicate location already exists.');
+    }
+    throw new Error(error.message);
+  }
   return data as ClientLocation;
+}
+
+export async function updateClientLocation(
+  locationId: string,
+  clientId: string,
+  patch: Partial<
+    Pick<
+      ClientLocation,
+      'name' | 'address' | 'city' | 'contact_name' | 'contact_phone' | 'is_default' | 'is_archived'
+    >
+  >
+): Promise<ClientLocation | null> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.client_locations.findIndex(
+      (loc) => loc.id === locationId && loc.client_id === clientId
+    );
+    if (idx === -1) return null;
+    const current = db.client_locations[idx];
+    const nextArchived = patch.is_archived !== undefined ? patch.is_archived : Boolean(current.is_archived);
+    const nextDefault = nextArchived
+      ? false
+      : patch.is_default !== undefined
+        ? patch.is_default
+        : Boolean(current.is_default);
+    const nextName = patch.name !== undefined ? patch.name.trim() : current.name;
+    if (!nextArchived) {
+      const dup = db.client_locations.find(
+        (loc) =>
+          loc.id !== locationId &&
+          loc.client_id === clientId &&
+          !loc.is_archived &&
+          loc.name.trim().toLowerCase() === nextName.toLowerCase()
+      );
+      if (dup) {
+        throw createConflictError(`A pickup location named "${nextName}" already exists.`);
+      }
+    }
+    if (nextDefault) {
+      db.client_locations = db.client_locations.map((loc) =>
+        loc.client_id === clientId && loc.id !== locationId ? { ...loc, is_default: false } : loc
+      );
+    }
+    const updated: ClientLocation = {
+      ...current,
+      ...patch,
+      name: nextName,
+      is_archived: nextArchived,
+      is_default: nextDefault,
+    };
+    db.client_locations[idx] = updated;
+    writeSandboxDb(db);
+    return updated;
+  }
+
+  const sb = createSupabaseAdminClient();
+  const existing = await getClientLocation(locationId, clientId);
+  if (!existing) return null;
+  const nextArchived = patch.is_archived !== undefined ? patch.is_archived : Boolean(existing.is_archived);
+  const nextDefault = nextArchived
+    ? false
+    : patch.is_default !== undefined
+      ? patch.is_default
+      : Boolean(existing.is_default);
+  const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
+
+  if (!nextArchived && patch.name !== undefined) {
+    const { data: peers } = await sb
+      .from('client_locations')
+      .select('id, name')
+      .eq('client_id', clientId)
+      .eq('is_archived', false)
+      .neq('id', locationId);
+    if (
+      (peers || []).some(
+        (row) => String(row.name || '').trim().toLowerCase() === nextName.toLowerCase()
+      )
+    ) {
+      throw createConflictError(`A pickup location named "${nextName}" already exists.`);
+    }
+  }
+  if (nextDefault) {
+    await sb
+      .from('client_locations')
+      .update({ is_default: false })
+      .eq('client_id', clientId)
+      .eq('is_default', true)
+      .neq('id', locationId);
+  }
+  const { data, error } = await sb
+    .from('client_locations')
+    .update({
+      ...patch,
+      name: nextName,
+      is_archived: nextArchived,
+      is_default: nextDefault,
+    })
+    .eq('id', locationId)
+    .eq('client_id', clientId)
+    .select('*')
+    .single();
+  if (error) {
+    if (error.code === '23505') {
+      throw createConflictError('A default or duplicate location already exists.');
+    }
+    throw new Error(error.message);
+  }
+  return data as ClientLocation;
+}
+
+export async function deleteOrArchiveClientLocation(
+  locationId: string,
+  clientId: string
+): Promise<{ action: 'deleted' | 'archived'; location: ClientLocation } | null> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.client_locations.findIndex(
+      (loc) => loc.id === locationId && loc.client_id === clientId
+    );
+    if (idx === -1) return null;
+    const isReferenced = db.trips.some((t) => t.shipper_location_id === locationId);
+    if (isReferenced) {
+      const updated: ClientLocation = {
+        ...db.client_locations[idx],
+        is_archived: true,
+        is_default: false,
+      };
+      db.client_locations[idx] = updated;
+      writeSandboxDb(db);
+      return { action: 'archived', location: updated };
+    }
+    const [removed] = db.client_locations.splice(idx, 1);
+    writeSandboxDb(db);
+    return { action: 'deleted', location: removed };
+  }
+  const sb = createSupabaseAdminClient();
+  const existing = await getClientLocation(locationId, clientId);
+  if (!existing) return null;
+  const { count } = await sb
+    .from('trips')
+    .select('id', { count: 'exact', head: true })
+    .eq('shipper_location_id', locationId);
+  if ((count || 0) > 0) {
+    const { data, error } = await sb
+      .from('client_locations')
+      .update({ is_archived: true, is_default: false })
+      .eq('id', locationId)
+      .eq('client_id', clientId)
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return { action: 'archived', location: data as ClientLocation };
+  }
+  const { error } = await sb
+    .from('client_locations')
+    .delete()
+    .eq('id', locationId)
+    .eq('client_id', clientId);
+  if (error) throw new Error(error.message);
+  return { action: 'deleted', location: existing };
 }
 
 export async function getClientLocation(
@@ -718,6 +986,8 @@ export async function getDriverTripView(
 export interface CreateTripInput {
   client_id: string;
   shipper_location_id?: string | null;
+  recurring_template_id?: string | null;
+  trip_date?: string;
   vehicle_id?: string | null;
   driver_name: string;
   driver_phone: string;
@@ -744,10 +1014,24 @@ export async function createTripWithFinancials(input: CreateTripInput): Promise<
   const tripId = crypto.randomUUID();
   const finId = crypto.randomUUID();
   const now = new Date().toISOString();
-  const today = now.slice(0, 10);
+  const today = input.trip_date && /^\d{4}-\d{2}-\d{2}$/.test(input.trip_date)
+    ? input.trip_date
+    : now.slice(0, 10);
 
   if (!isSupabaseAdminConfigured()) {
     const db = readSandboxDb();
+    if (input.recurring_template_id) {
+      const dupTrip = db.trips.find(
+        (t) =>
+          t.recurring_template_id === input.recurring_template_id &&
+          t.trip_date === today
+      );
+      if (dupTrip) {
+        throw createConflictError(
+          `A trip for this recurring template already exists on ${today}.`
+        );
+      }
+    }
     const seq = String(db.trips.length + 1).padStart(4, '0');
     const lr_number = `GTA/26-27/${seq}`;
     const invoice_no = `INV/26-27/${seq}`;
@@ -758,6 +1042,7 @@ export async function createTripWithFinancials(input: CreateTripInput): Promise<
       trip_date: today,
       client_id: input.client_id,
       shipper_location_id: input.shipper_location_id || null,
+      recurring_template_id: input.recurring_template_id || null,
       vehicle_id: input.vehicle_id || null,
       driver_name: input.driver_name,
       driver_phone: input.driver_phone,
@@ -833,6 +1118,7 @@ export async function createTripWithFinancials(input: CreateTripInput): Promise<
       trip_date: today,
       client_id: input.client_id,
       shipper_location_id: input.shipper_location_id || null,
+      recurring_template_id: input.recurring_template_id || null,
       vehicle_id: input.vehicle_id || null,
       driver_name: input.driver_name,
       driver_phone: input.driver_phone,
@@ -857,7 +1143,14 @@ export async function createTripWithFinancials(input: CreateTripInput): Promise<
     })
     .select('*')
     .single();
-  if (tripErr) throw new Error(tripErr.message);
+  if (tripErr) {
+    if (tripErr.code === '23505') {
+      throw createConflictError(
+        `A trip for this recurring template already exists on ${today}.`
+      );
+    }
+    throw new Error(tripErr.message);
+  }
 
   const { error: finErr } = await sb.from('financials').insert({
     id: finId,
@@ -1636,3 +1929,288 @@ export async function lookupPublicTripStatus(
     unloaded_at: b.trip.unloaded_at,
   };
 }
+
+export async function listRecurringBookingTemplates(
+  clientId?: string
+): Promise<RecurringBookingTemplate[]> {
+  if (!isSupabaseAdminConfigured()) {
+    const all = readSandboxDb().recurring_booking_templates;
+    return all
+      .filter((t) => (!clientId ? true : t.client_id === clientId))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+  let query = createSupabaseAdminClient()
+    .from('recurring_booking_templates')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (clientId) query = query.eq('client_id', clientId);
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return (data || []) as RecurringBookingTemplate[];
+}
+
+export async function getRecurringBookingTemplate(
+  templateId: string,
+  clientId?: string
+): Promise<RecurringBookingTemplate | null> {
+  if (!isSupabaseAdminConfigured()) {
+    return (
+      readSandboxDb().recurring_booking_templates.find(
+        (t) => t.id === templateId && (!clientId || t.client_id === clientId)
+      ) || null
+    );
+  }
+  let query = createSupabaseAdminClient()
+    .from('recurring_booking_templates')
+    .select('*')
+    .eq('id', templateId);
+  if (clientId) query = query.eq('client_id', clientId);
+  const { data, error } = await query.maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as RecurringBookingTemplate | null;
+}
+
+export async function createRecurringBookingTemplate(
+  input: Omit<RecurringBookingTemplate, 'id' | 'last_run_date' | 'status' | 'created_at' | 'updated_at'>
+): Promise<RecurringBookingTemplate> {
+  const now = new Date().toISOString();
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const record: RecurringBookingTemplate = {
+      ...input,
+      id: crypto.randomUUID(),
+      last_run_date: null,
+      status: 'ACTIVE',
+      created_at: now,
+      updated_at: now,
+    };
+    db.recurring_booking_templates.unshift(record);
+    writeSandboxDb(db);
+    return record;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('recurring_booking_templates')
+    .insert({
+      ...input,
+      last_run_date: null,
+      status: 'ACTIVE',
+    })
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  return data as RecurringBookingTemplate;
+}
+
+export async function updateRecurringBookingTemplate(
+  templateId: string,
+  clientId: string,
+  patch: Partial<
+    Omit<RecurringBookingTemplate, 'id' | 'client_id' | 'created_at' | 'updated_at'>
+  >
+): Promise<RecurringBookingTemplate | null> {
+  const now = new Date().toISOString();
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.recurring_booking_templates.findIndex(
+      (t) => t.id === templateId && t.client_id === clientId
+    );
+    if (idx === -1) return null;
+    const updated: RecurringBookingTemplate = {
+      ...db.recurring_booking_templates[idx],
+      ...patch,
+      updated_at: now,
+    };
+    db.recurring_booking_templates[idx] = updated;
+    writeSandboxDb(db);
+    return updated;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('recurring_booking_templates')
+    .update({ ...patch, updated_at: now })
+    .eq('id', templateId)
+    .eq('client_id', clientId)
+    .select('*')
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as RecurringBookingTemplate | null;
+}
+
+export async function runRecurringBookingTemplate(
+  templateId: string,
+  clientId: string,
+  runDate?: string
+): Promise<{ template: RecurringBookingTemplate; bundle: TripBundle }> {
+  const template = await getRecurringBookingTemplate(templateId, clientId);
+  if (!template) {
+    const err = new Error('Recurring booking template not found.') as Error & { status: number };
+    err.status = 404;
+    throw err;
+  }
+  if (template.status !== 'ACTIVE') {
+    throw createConflictError(`Only ACTIVE templates can create trips (current: ${template.status}).`);
+  }
+  const targetDate =
+    runDate && /^\d{4}-\d{2}-\d{2}$/.test(runDate)
+      ? runDate
+      : new Date().toISOString().slice(0, 10);
+
+  const bundle = await createTripWithFinancials({
+    client_id: template.client_id,
+    shipper_location_id: template.shipper_location_id || null,
+    recurring_template_id: template.id,
+    trip_date: targetDate,
+    driver_name: 'TBD Dispatch',
+    driver_phone: 'TBD',
+    origin_hub: template.origin_hub,
+    destination_hub: template.destination_hub,
+    consignee_name: template.consignee_name || undefined,
+    goods_description: template.goods_description || undefined,
+    charged_weight_kg: template.charged_weight_kg || undefined,
+    client_freight: Number(template.client_freight),
+    truck_hire: Number(template.truck_hire),
+  });
+
+  const nextRunDate = advanceRecurringRunDate(
+    targetDate,
+    template.frequency,
+    template.day_of_month
+  );
+  const updatedTemplate =
+    (await updateRecurringBookingTemplate(template.id, clientId, {
+      last_run_date: targetDate,
+      next_run_date: nextRunDate,
+    })) || { ...template, last_run_date: targetDate, next_run_date: nextRunDate };
+
+  return { template: updatedTemplate, bundle };
+}
+
+export async function listInvoiceDisputes(filters?: {
+  clientId?: string;
+  tripId?: string;
+  status?: InvoiceDisputeStatus;
+}): Promise<InvoiceDispute[]> {
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb()
+      .invoice_disputes.filter((d) => {
+        if (filters?.clientId && d.client_id !== filters.clientId) return false;
+        if (filters?.tripId && d.trip_id !== filters.tripId) return false;
+        if (filters?.status && d.status !== filters.status) return false;
+        return true;
+      })
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+  let query = createSupabaseAdminClient()
+    .from('invoice_disputes')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (filters?.clientId) query = query.eq('client_id', filters.clientId);
+  if (filters?.tripId) query = query.eq('trip_id', filters.tripId);
+  if (filters?.status) query = query.eq('status', filters.status);
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return (data || []) as InvoiceDispute[];
+}
+
+export async function createInvoiceDispute(input: {
+  trip_id: string;
+  client_id: string;
+  reason: string;
+  created_by: string;
+}): Promise<InvoiceDispute> {
+  const now = new Date().toISOString();
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const open = db.invoice_disputes.find(
+      (d) => d.trip_id === input.trip_id && d.status === 'OPEN'
+    );
+    if (open) {
+      throw createConflictError('An open invoice dispute already exists for this LR.');
+    }
+    const record: InvoiceDispute = {
+      id: crypto.randomUUID(),
+      trip_id: input.trip_id,
+      client_id: input.client_id,
+      reason: input.reason.trim(),
+      status: 'OPEN',
+      resolution_note: null,
+      created_by: input.created_by,
+      resolved_by: null,
+      created_at: now,
+      resolved_at: null,
+    };
+    db.invoice_disputes.unshift(record);
+    writeSandboxDb(db);
+    return record;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('invoice_disputes')
+    .insert({
+      trip_id: input.trip_id,
+      client_id: input.client_id,
+      reason: input.reason.trim(),
+      status: 'OPEN',
+      created_by: input.created_by,
+    })
+    .select('*')
+    .single();
+  if (error) {
+    if (error.code === '23505') {
+      throw createConflictError('An open invoice dispute already exists for this LR.');
+    }
+    throw new Error(error.message);
+  }
+  return data as InvoiceDispute;
+}
+
+export async function resolveInvoiceDispute(
+  disputeId: string,
+  decision: Extract<InvoiceDisputeStatus, 'RESOLVED' | 'DISMISSED'>,
+  resolutionNote: string,
+  resolvedBy: string
+): Promise<InvoiceDispute | null> {
+  const now = new Date().toISOString();
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.invoice_disputes.findIndex((d) => d.id === disputeId);
+    if (idx === -1) return null;
+    if (db.invoice_disputes[idx].status !== 'OPEN') {
+      throw createConflictError('This invoice dispute has already been closed.');
+    }
+    const updated: InvoiceDispute = {
+      ...db.invoice_disputes[idx],
+      status: decision,
+      resolution_note: resolutionNote.trim() || null,
+      resolved_by: resolvedBy,
+      resolved_at: now,
+    };
+    db.invoice_disputes[idx] = updated;
+    writeSandboxDb(db);
+    return updated;
+  }
+  const sb = createSupabaseAdminClient();
+  const { data, error } = await sb
+    .from('invoice_disputes')
+    .update({
+      status: decision,
+      resolution_note: resolutionNote.trim() || null,
+      resolved_by: resolvedBy,
+      resolved_at: now,
+    })
+    .eq('id', disputeId)
+    .eq('status', 'OPEN')
+    .select('*')
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) {
+    const { data: exists } = await sb
+      .from('invoice_disputes')
+      .select('id')
+      .eq('id', disputeId)
+      .maybeSingle();
+    if (!exists) return null;
+    throw createConflictError('This invoice dispute has already been closed.');
+  }
+  return data as InvoiceDispute;
+}
+
+export type { RecurringBookingStatus };

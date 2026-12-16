@@ -106,7 +106,51 @@ export interface ClientLocation {
   city: string;
   contact_name?: string | null;
   contact_phone?: string | null;
+  is_default?: boolean;
+  is_archived?: boolean;
   created_at: string;
+}
+
+export type RecurringBookingFrequency = 'DAILY' | 'WEEKLY' | 'BIWEEKLY' | 'MONTHLY';
+
+export type RecurringBookingStatus = 'ACTIVE' | 'PAUSED' | 'CANCELLED';
+
+export interface RecurringBookingTemplate {
+  id: string;
+  client_id: string;
+  shipper_location_id?: string | null;
+  title: string;
+  vehicle_type: VehicleType;
+  origin_hub: string;
+  destination_hub: string;
+  consignee_name?: string | null;
+  goods_description?: string | null;
+  charged_weight_kg?: number | null;
+  client_freight: number;
+  truck_hire: number;
+  frequency: RecurringBookingFrequency;
+  day_of_week?: number | null;
+  day_of_month?: number | null;
+  next_run_date: string;
+  last_run_date?: string | null;
+  status: RecurringBookingStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export type InvoiceDisputeStatus = 'OPEN' | 'RESOLVED' | 'DISMISSED';
+
+export interface InvoiceDispute {
+  id: string;
+  trip_id: string;
+  client_id: string;
+  reason: string;
+  status: InvoiceDisputeStatus;
+  resolution_note?: string | null;
+  created_by: string;
+  resolved_by?: string | null;
+  created_at: string;
+  resolved_at?: string | null;
 }
 
 export interface Vehicle {
@@ -156,6 +200,7 @@ export interface Trip {
   trip_date: string;
   client_id: string;
   shipper_location_id?: string | null;
+  recurring_template_id?: string | null;
   vehicle_id?: string | null;
   driver_name: string;
   driver_phone: string;

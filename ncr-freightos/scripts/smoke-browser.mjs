@@ -47,6 +47,24 @@ async function run() {
     const unauthorized = await mobileCtx.request.get(`${BASE_URL}/api/trips`);
     assert.equal(unauthorized.status(), 401);
 
+    // PWA manifest, service worker & PNG icons
+    for (const asset of [
+      '/manifest.json',
+      '/sw.js',
+      '/icons/icon-192.png',
+      '/icons/icon-512.png',
+      '/icons/icon-512-maskable.png',
+    ]) {
+      const assetRes = await mobileCtx.request.get(`${BASE_URL}${asset}`);
+      assert.equal(assetRes.status(), 200, `Expected 200 for PWA asset ${asset}`);
+      if (asset === '/sw.js') {
+        assert.ok(
+          (assetRes.headers()['cache-control'] || '').includes('no-cache'),
+          'Expected no-cache header on /sw.js'
+        );
+      }
+    }
+
     // Driver POD mobile link rendering
     await mobilePage.goto(
       `${BASE_URL}/driver/trip/33333333-3333-4333-8333-333333333302?token=drv-token-0002`,
@@ -70,6 +88,12 @@ async function run() {
     assert.equal(clientLogin.status(), 200, 'Client login failed in browser smoke');
     await clientPage.goto(`${BASE_URL}/client/book`, { waitUntil: 'networkidle' });
     await clientPage.getByRole('heading', { level: 1 }).waitFor({ state: 'visible' });
+    await clientPage.goto(`${BASE_URL}/client/recurring`, { waitUntil: 'networkidle' });
+    await clientPage.getByRole('heading', { level: 1 }).waitFor({ state: 'visible' });
+    await clientPage.goto(`${BASE_URL}/client/shipments`, { waitUntil: 'networkidle' });
+    await clientPage.getByRole('heading', { level: 1 }).waitFor({ state: 'visible' });
+    await clientPage.goto(`${BASE_URL}/client/account`, { waitUntil: 'networkidle' });
+    await clientPage.getByRole('heading', { name: /Saved Pickup Locations/i }).waitFor({ state: 'visible' });
     await clientPage.goto(`${BASE_URL}/client/invoices`, { waitUntil: 'networkidle' });
     await clientPage.getByRole('heading', { level: 1 }).waitFor({ state: 'visible' });
     await clientPage.goto(`${BASE_URL}/admin/dispatch`, { waitUntil: 'networkidle' });

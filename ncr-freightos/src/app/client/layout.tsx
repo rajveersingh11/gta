@@ -24,6 +24,7 @@ export default async function ClientLayout({
 
   const navItems: NavItem[] = [
     { href: '/client/book', label: 'Book Container', icon: 'book' },
+    { href: '/client/recurring', label: 'Recurring Loads', icon: 'repeat' },
     { href: '/client/shipments', label: 'Live Shipments', icon: 'shipments' },
     { href: '/client/invoices', label: 'Invoices & Payments', icon: 'billing' },
     { href: '/client/vault', label: 'Compliance Vault', icon: 'vault' },

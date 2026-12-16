@@ -4,11 +4,13 @@ import {
   ClientLocation,
   FirmSettings,
   HaltingClaim,
+  InvoiceDispute,
   KycChecklistState,
   PartnerDriver,
   PaymentEvent,
   PortalUser,
   QuoteLead,
+  RecurringBookingTemplate,
   Trip,
   TripFinancials,
   Vehicle,
@@ -25,6 +27,8 @@ export interface SandboxDatabase {
   clients: Client[];
   client_account_change_requests: ClientAccountChangeRequest[];
   client_locations: ClientLocation[];
+  recurring_booking_templates: RecurringBookingTemplate[];
+  invoice_disputes: InvoiceDispute[];
   vehicles: Vehicle[];
   trips: Trip[];
   financials: TripFinancials[];
@@ -590,6 +594,8 @@ export function createInitialSandboxDb(): SandboxDatabase {
     clients,
     client_account_change_requests: [],
     client_locations: [],
+    recurring_booking_templates: [],
+    invoice_disputes: [],
     vehicles,
     trips,
     financials,

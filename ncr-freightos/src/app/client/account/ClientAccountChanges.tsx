@@ -6,6 +6,7 @@ import {
   ClientAccountChangeFields,
   ClientAccountChangeRequest,
   ClientInvoiceChangeFields,
+  ClientLocation,
   TripBundle,
 } from '@/types/freight';
 
@@ -35,10 +36,12 @@ export function ClientAccountChanges({
   client,
   initialRequests,
   bundles,
+  initialLocations,
 }: {
   client: Client;
   initialRequests: ClientAccountChangeRequest[];
   bundles: TripBundle[];
+  initialLocations: ClientLocation[];
 }) {
   const [values, setValues] = useState<Record<FieldName, string>>({
     company_name: client.company_name,
@@ -59,6 +62,147 @@ export function ClientAccountChanges({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const [locations, setLocations] = useState<ClientLocation[]>(initialLocations);
+  const [locEditingId, setLocEditingId] = useState<string | null>(null);
+  const [locName, setLocName] = useState('');
+  const [locAddress, setLocAddress] = useState('');
+  const [locCity, setLocCity] = useState('');
+  const [locContactName, setLocContactName] = useState('');
+  const [locContactPhone, setLocContactPhone] = useState('');
+  const [locDefault, setLocDefault] = useState(false);
+  const [locBusy, setLocBusy] = useState(false);
+  const [locError, setLocError] = useState('');
+  const [locNotice, setLocNotice] = useState('');
+
+  async function refreshLocations() {
+    const res = await fetch('/api/client/locations?includeArchived=true', {
+      cache: 'no-store',
+    });
+    const body = (await res.json()) as { locations?: ClientLocation[]; error?: string };
+    if (!res.ok) throw new Error(body.error || 'Unable to load pickup locations.');
+    setLocations(body.locations || []);
+  }
+
+  function resetLocationForm() {
+    setLocEditingId(null);
+    setLocName('');
+    setLocAddress('');
+    setLocCity('');
+    setLocContactName('');
+    setLocContactPhone('');
+    setLocDefault(false);
+  }
+
+  function startEditLocation(loc: ClientLocation) {
+    setLocEditingId(loc.id);
+    setLocName(loc.name);
+    setLocAddress(loc.address);
+    setLocCity(loc.city);
+    setLocContactName(loc.contact_name || '');
+    setLocContactPhone(loc.contact_phone || '');
+    setLocDefault(Boolean(loc.is_default));
+    setLocError('');
+    setLocNotice('');
+  }
+
+  async function saveLocationForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLocBusy(true);
+    setLocError('');
+    setLocNotice('');
+    try {
+      const url = locEditingId
+        ? `/api/client/locations/${locEditingId}`
+        : '/api/client/locations';
+      const method = locEditingId ? 'PATCH' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: locName,
+          address: locAddress,
+          city: locCity,
+          contactName: locContactName || undefined,
+          contactPhone: locContactPhone || undefined,
+          isDefault: locDefault,
+        }),
+      });
+      const body = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(body.error || 'Unable to save pickup location.');
+      setLocNotice(locEditingId ? 'Pickup location updated.' : 'Pickup location saved.');
+      resetLocationForm();
+      await refreshLocations();
+    } catch (err) {
+      setLocError(err instanceof Error ? err.message : 'Unable to save pickup location.');
+    } finally {
+      setLocBusy(false);
+    }
+  }
+
+  async function toggleDefaultLocation(loc: ClientLocation) {
+    setLocBusy(true);
+    setLocError('');
+    setLocNotice('');
+    try {
+      const res = await fetch(`/api/client/locations/${loc.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isDefault: true, isArchived: false }),
+      });
+      const body = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(body.error || 'Unable to set default location.');
+      setLocNotice(`"${loc.name}" set as default pickup location.`);
+      await refreshLocations();
+    } catch (err) {
+      setLocError(err instanceof Error ? err.message : 'Unable to set default.');
+    } finally {
+      setLocBusy(false);
+    }
+  }
+
+  async function removeOrArchiveLocation(loc: ClientLocation) {
+    setLocBusy(true);
+    setLocError('');
+    setLocNotice('');
+    try {
+      const res = await fetch(`/api/client/locations/${loc.id}`, { method: 'DELETE' });
+      const body = (await res.json()) as { action?: 'deleted' | 'archived'; error?: string };
+      if (!res.ok) throw new Error(body.error || 'Unable to remove location.');
+      setLocNotice(
+        body.action === 'archived'
+          ? `"${loc.name}" was archived because existing trips reference it.`
+          : `"${loc.name}" was removed.`
+      );
+      if (locEditingId === loc.id) resetLocationForm();
+      await refreshLocations();
+    } catch (err) {
+      setLocError(err instanceof Error ? err.message : 'Unable to remove location.');
+    } finally {
+      setLocBusy(false);
+    }
+  }
+
+  async function restoreLocation(loc: ClientLocation) {
+    setLocBusy(true);
+    setLocError('');
+    setLocNotice('');
+    try {
+      const res = await fetch(`/api/client/locations/${loc.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isArchived: false }),
+      });
+      const body = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(body.error || 'Unable to restore location.');
+      setLocNotice(`"${loc.name}" restored.`);
+      await refreshLocations();
+    } catch (err) {
+      setLocError(err instanceof Error ? err.message : 'Unable to restore location.');
+    } finally {
+      setLocBusy(false);
+    }
+  }
 
   async function loadRequests() {
     const response = await fetch('/api/client/account-change-requests', { cache: 'no-store' });
@@ -264,7 +408,11 @@ export function ClientAccountChanges({
         {requests.map((request) => (
           <article key={request.id} className="rounded-xl border border-stone-200 bg-white p-4">
             <div className="flex flex-wrap justify-between gap-2">
-              <span className="text-xs text-stone-500">{new Date(request.created_at).toLocaleString()}</span>
+              <span className="text-xs text-stone-500">
+                {new Date(request.created_at).toLocaleString('en-IN', {
+                  timeZone: 'Asia/Kolkata',
+                })}
+              </span>
               <span className={`text-xs font-bold ${request.status === 'APPROVED' ? 'text-emerald-700' : request.status === 'REJECTED' ? 'text-red-700' : 'text-amber-700'}`}>
                 {request.status}
               </span>
@@ -292,6 +440,211 @@ export function ClientAccountChanges({
             {request.review_note && <p className="mt-3 text-xs text-stone-600">Admin note: {request.review_note}</p>}
           </article>
         ))}
+      </section>
+
+      <section className="space-y-4">
+        <div>
+          <h2 className="text-lg font-bold text-[#24211f]">Saved Pickup Locations</h2>
+          <p className="text-xs text-stone-600">
+            Manage factory gates and warehouses. Your default location auto-fills on new bookings. Locations referenced by trips are archived safely instead of deleted.
+          </p>
+        </div>
+
+        <form
+          onSubmit={saveLocationForm}
+          className="grid gap-3 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm md:grid-cols-2"
+        >
+          <div className="flex items-center justify-between md:col-span-2">
+            <h3 className="text-sm font-bold text-[#24211f]">
+              {locEditingId ? 'Edit Pickup Location' : 'Add Pickup Location'}
+            </h3>
+            {locEditingId && (
+              <button
+                type="button"
+                onClick={resetLocationForm}
+                className="text-xs font-semibold text-stone-500 hover:text-[#24211f]"
+              >
+                Cancel edit
+              </button>
+            )}
+          </div>
+          <label className="space-y-1 text-xs font-semibold text-stone-700">
+            Location Name
+            <input
+              type="text"
+              required
+              minLength={2}
+              maxLength={100}
+              value={locName}
+              onChange={(e) => setLocName(e.target.value)}
+              placeholder="e.g. Noida Plant Gate 2"
+              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-normal"
+            />
+          </label>
+          <label className="space-y-1 text-xs font-semibold text-stone-700">
+            City / Hub
+            <input
+              type="text"
+              required
+              minLength={2}
+              maxLength={100}
+              value={locCity}
+              onChange={(e) => setLocCity(e.target.value)}
+              placeholder="e.g. Noida, UP"
+              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-normal"
+            />
+          </label>
+          <label className="space-y-1 text-xs font-semibold text-stone-700 md:col-span-2">
+            Street Address
+            <input
+              type="text"
+              required
+              minLength={5}
+              maxLength={500}
+              value={locAddress}
+              onChange={(e) => setLocAddress(e.target.value)}
+              placeholder="Plot number, sector, landmark"
+              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-normal"
+            />
+          </label>
+          <label className="space-y-1 text-xs font-semibold text-stone-700">
+            Gate Contact Name (optional)
+            <input
+              type="text"
+              maxLength={100}
+              value={locContactName}
+              onChange={(e) => setLocContactName(e.target.value)}
+              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-normal"
+            />
+          </label>
+          <label className="space-y-1 text-xs font-semibold text-stone-700">
+            Gate Contact Phone (optional)
+            <input
+              type="text"
+              maxLength={20}
+              value={locContactPhone}
+              onChange={(e) => setLocContactPhone(e.target.value)}
+              placeholder="+919810011223"
+              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-normal"
+            />
+          </label>
+          <label className="flex items-center gap-2 text-xs font-semibold text-stone-700 md:col-span-2">
+            <input
+              type="checkbox"
+              checked={locDefault}
+              onChange={(e) => setLocDefault(e.target.checked)}
+              className="h-4 w-4 rounded border-stone-300 text-[#e85d3f]"
+            />
+            Set as default pickup location for new bookings
+          </label>
+          {locError && (
+            <p role="alert" className="text-xs font-semibold text-red-700 md:col-span-2">
+              {locError}
+            </p>
+          )}
+          {locNotice && (
+            <p role="status" className="text-xs font-semibold text-emerald-700 md:col-span-2">
+              {locNotice}
+            </p>
+          )}
+          <div className="md:col-span-2">
+            <button
+              type="submit"
+              disabled={locBusy}
+              className="rounded-lg bg-[#24211f] px-4 py-2 text-xs font-bold text-white hover:bg-[#3a3532] disabled:opacity-50"
+            >
+              {locBusy
+                ? 'Saving...'
+                : locEditingId
+                  ? 'Save Changes'
+                  : 'Save Pickup Location'}
+            </button>
+          </div>
+        </form>
+
+        <div className="grid gap-3 md:grid-cols-2">
+          {locations.length === 0 && (
+            <p className="rounded-xl border border-stone-200 bg-white p-4 text-sm text-stone-600 md:col-span-2">
+              No saved pickup locations yet.
+            </p>
+          )}
+          {locations.map((loc) => (
+            <article
+              key={loc.id}
+              className={`rounded-xl border bg-white p-4 ${
+                loc.is_archived ? 'border-stone-200 opacity-70' : 'border-stone-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-[#24211f]">{loc.name}</h3>
+                  <p className="text-xs text-stone-600">
+                    {loc.address}, {loc.city}
+                  </p>
+                  {(loc.contact_name || loc.contact_phone) && (
+                    <p className="mt-1 font-mono text-[11px] text-stone-500">
+                      {[loc.contact_name, loc.contact_phone].filter(Boolean).join(' • ')}
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {loc.is_default && !loc.is_archived && (
+                    <span className="rounded-full bg-[#f4d06f] px-2 py-0.5 font-mono text-[10px] font-bold text-[#24211f]">
+                      DEFAULT
+                    </span>
+                  )}
+                  {loc.is_archived && (
+                    <span className="rounded-full bg-stone-200 px-2 py-0.5 font-mono text-[10px] font-bold text-stone-700">
+                      ARCHIVED
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {!loc.is_archived && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={locBusy}
+                      onClick={() => startEditLocation(loc)}
+                      className="rounded-lg border border-stone-300 px-2.5 py-1 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                    >
+                      Edit
+                    </button>
+                    {!loc.is_default && (
+                      <button
+                        type="button"
+                        disabled={locBusy}
+                        onClick={() => toggleDefaultLocation(loc)}
+                        className="rounded-lg border border-amber-300 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-50"
+                      >
+                        Set Default
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={locBusy}
+                      onClick={() => removeOrArchiveLocation(loc)}
+                      className="rounded-lg border border-red-200 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
+                    >
+                      Remove / Archive
+                    </button>
+                  </>
+                )}
+                {loc.is_archived && (
+                  <button
+                    type="button"
+                    disabled={locBusy}
+                    onClick={() => restoreLocation(loc)}
+                    className="rounded-lg border border-emerald-300 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
+                  >
+                    Restore
+                  </button>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
       </section>
     </div>
   );

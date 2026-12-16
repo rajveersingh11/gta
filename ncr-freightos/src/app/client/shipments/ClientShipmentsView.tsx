@@ -8,6 +8,7 @@ import { PhotoLightbox } from '@/components/ui/PhotoLightbox';
 import { PodStatusBadge } from '@/components/ui/StatusBadge';
 import { NotificationPreferences } from '@/app/client/shipments/NotificationPreferences';
 import { TripCancellationRequest } from '@/components/operations/TripCancellationRequest';
+import { ExceptionNoticesBanner } from '@/components/client/ExceptionNoticesBanner';
 
 const MILESTONES: Array<{ label: string; statuses: PodStatus[] }> = [
   {
@@ -49,13 +50,16 @@ export function ClientShipmentsView({ bundles }: { bundles: TripBundle[] }) {
         </p>
       </div>
 
+      <ExceptionNoticesBanner />
+
       <NotificationPreferences />
 
       <div className="space-y-4">
         {bundles.map((b) => (
           <div
             key={b.trip.id}
-            className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm"
+            id={`trip-${b.trip.id}`}
+            className="scroll-mt-4 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm"
           >
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-200 pb-3">
               <div>
@@ -80,10 +84,10 @@ export function ClientShipmentsView({ bundles }: { bundles: TripBundle[] }) {
                 </div>
                 {b.trip.expected_delivery_at && (
                   <div className="mt-1 font-mono text-[11px] text-stone-600">
-                    ETA: {new Date(b.trip.expected_delivery_at).toLocaleString('en-IN')} (
+                    ETA: {new Date(b.trip.expected_delivery_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} (
                     {b.trip.eta_source === 'GPS_ESTIMATE' ? 'GPS Estimate' : 'Manual Dispatch ETA'}
                     {b.trip.eta_updated_at
-                      ? `, updated ${new Date(b.trip.eta_updated_at).toLocaleString('en-IN')}`
+                      ? `, updated ${new Date(b.trip.eta_updated_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}`
                       : ''}
                     )
                   </div>
