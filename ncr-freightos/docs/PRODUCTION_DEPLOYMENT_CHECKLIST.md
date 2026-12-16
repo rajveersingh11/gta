@@ -30,6 +30,11 @@
 - Apply `supabase/migrations/012_trip_cost_evidence.sql`.
 - Apply `supabase/migrations/013_client_account_change_requests.sql`.
 - Apply `supabase/migrations/014_rate_limit_cleanup.sql`.
+- Apply `supabase/migrations/015_user_deactivation_and_audit_immutability.sql`.
+- Apply `supabase/migrations/016_notification_outbox_v2.sql`.
+- Apply `supabase/migrations/017_halting_evidence_and_cost_approvals.sql`.
+- Apply `supabase/migrations/018_eta_metadata_and_account_change_fixes.sql`.
+- Review and schedule jobs from `supabase/cron-schedule.sql` (`pg_cron`, optional `pg_net`).
 - Verify client account and invoice changes remain pending until an administrator approves them; invoice changes must update only the selected client-owned trip and reject duplicate invoice numbers.
 - Confirm Supabase storage buckets and signed URL policies.
 - Enable row-level security and review every table policy.

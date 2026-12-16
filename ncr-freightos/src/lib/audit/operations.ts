@@ -56,6 +56,14 @@ function sanitizeDetails(details: AuditDetails): AuditDetails {
   );
 }
 
+export function hashAuditIdentifier(value: string): string {
+  return hashValue(value);
+}
+
+export function getAuditRequestId(req: Request): string {
+  return getRequestId(req);
+}
+
 function getRequestId(req: Request): string {
   const supplied = req.headers.get('x-request-id')?.trim();
   if (supplied && /^[a-zA-Z0-9._:-]{1,128}$/.test(supplied)) return supplied;
@@ -112,16 +120,30 @@ export function getLocalOperationalAuditEvents(filters: {
   action?: string;
   entityType?: string;
   entityId?: string;
+  actorId?: string;
+  actorRole?: string;
+  tenantIdHash?: string;
+  requestId?: string;
   since?: string;
+  until?: string;
+  offset?: number;
   limit: number;
-}): OperationalAuditRow[] {
-  return localAuditEvents
-    .filter(
-      (event) =>
-        (!filters.action || event.action === filters.action) &&
-        (!filters.entityType || event.entity_type === filters.entityType) &&
-        (!filters.entityId || event.entity_id === filters.entityId) &&
-        (!filters.since || event.created_at >= filters.since)
-    )
-    .slice(0, filters.limit);
+}): { events: OperationalAuditRow[]; total: number } {
+  const matched = localAuditEvents.filter(
+    (event) =>
+      (!filters.action || event.action === filters.action) &&
+      (!filters.entityType || event.entity_type === filters.entityType) &&
+      (!filters.entityId || event.entity_id === filters.entityId) &&
+      (!filters.actorId || event.actor_id === filters.actorId) &&
+      (!filters.actorRole || event.actor_role === filters.actorRole) &&
+      (!filters.tenantIdHash || event.tenant_id_hash === filters.tenantIdHash) &&
+      (!filters.requestId || event.request_id === filters.requestId) &&
+      (!filters.since || event.created_at >= filters.since) &&
+      (!filters.until || event.created_at <= filters.until)
+  );
+  const start = Math.max(filters.offset || 0, 0);
+  return {
+    events: matched.slice(start, start + filters.limit),
+    total: matched.length,
+  };
 }

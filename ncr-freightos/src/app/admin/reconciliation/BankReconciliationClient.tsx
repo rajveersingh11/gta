@@ -8,6 +8,7 @@ interface Candidate {
   lrNumber: string;
   eventType: string;
   exact: boolean;
+  hint?: string;
 }
 
 interface ReconciliationRow {
@@ -39,6 +40,9 @@ export function BankReconciliationClient() {
   const [rows, setRows] = useState<ReconciliationRow[]>([]);
   const [activeImportId, setActiveImportId] = useState('');
   const [selectedCandidates, setSelectedCandidates] = useState<Record<string, string>>({});
+  const [selectedCommitIds, setSelectedCommitIds] = useState<Record<string, boolean>>({});
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [manualMap, setManualMap] = useState<Record<string, { tripId: string; eventType: string }>>({});
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -50,6 +54,9 @@ export function BankReconciliationClient() {
     [rows, activeImportId]
   );
   const matchedRows = activeRows.filter((row) => row.status === 'MATCHED');
+  const selectedMatchedRows = matchedRows.filter(
+    (row) => selectedCommitIds[row.id] !== false
+  );
 
   async function loadImports(preferredImportId?: string) {
     setLoading(true);
@@ -146,8 +153,14 @@ export function BankReconciliationClient() {
     const candidate = row.candidates.find(
       (item) => `${item.tripId}:${item.eventType}` === candidateKey
     );
-    if (action === 'map' && !candidate) {
-      setError('Choose a candidate before mapping this bank row.');
+    const manual = manualMap[row.id];
+    const tripId = candidate?.tripId || manual?.tripId;
+    const eventType =
+      candidate?.eventType ||
+      manual?.eventType ||
+      (row.direction === 'CREDIT' ? 'CLIENT_ADV_IN' : 'TRUCK_ADV_OUT');
+    if (action === 'map' && !tripId) {
+      setError('Choose a candidate (or enter an active Trip UUID) before mapping this bank row.');
       return;
     }
     setBusy(true);
@@ -159,8 +172,9 @@ export function BankReconciliationClient() {
         body: JSON.stringify({
           rowId: row.id,
           action,
-          tripId: candidate?.tripId,
-          eventType: candidate?.eventType,
+          tripId,
+          eventType: action === 'map' ? eventType : undefined,
+          note: reviewNotes[row.id]?.trim() || undefined,
         }),
       });
       const payload = (await response.json()) as { error?: string };
@@ -174,15 +188,15 @@ export function BankReconciliationClient() {
   }
 
   async function commitMatches() {
-    if (!activeImportId || !matchedRows.length) return;
+    if (!activeImportId || !selectedMatchedRows.length) return;
     setBusy(true);
     setError('');
     setNotice('');
     try {
       let postedCount = 0;
       const conflicts: string[] = [];
-      for (let index = 0; index < matchedRows.length; index += 200) {
-        const chunk = matchedRows.slice(index, index + 200);
+      for (let index = 0; index < selectedMatchedRows.length; index += 200) {
+        const chunk = selectedMatchedRows.slice(index, index + 200);
         const response = await fetch('/api/admin/reconciliation', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -275,10 +289,10 @@ export function BankReconciliationClient() {
         <button
           type="button"
           onClick={() => void commitMatches()}
-          disabled={busy || matchedRows.length === 0}
+          disabled={busy || selectedMatchedRows.length === 0}
           className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
         >
-          <FileSpreadsheet className="h-3.5 w-3.5" /> Post {matchedRows.length} matched row(s)
+          <FileSpreadsheet className="h-3.5 w-3.5" /> Post {selectedMatchedRows.length} selected row(s)
         </button>
       </div>
 
@@ -301,7 +315,22 @@ export function BankReconciliationClient() {
                 <td className="p-3 font-mono">{row.utr_number}</td>
                 <td className="p-3">{row.direction}<br />₹{Number(row.amount).toLocaleString('en-IN')}</td>
                 <td className="p-3">
-                  <div className="font-semibold">{row.status}{row.match_type ? ` · ${row.match_type}` : ''}</div>
+                  <div className="flex items-center gap-2 font-semibold">
+                    {row.status === 'MATCHED' && (
+                      <input
+                        type="checkbox"
+                        checked={selectedCommitIds[row.id] !== false}
+                        onChange={(event) =>
+                          setSelectedCommitIds((current) => ({
+                            ...current,
+                            [row.id]: event.target.checked,
+                          }))
+                        }
+                        aria-label={`Select row ${row.row_number} for posting`}
+                      />
+                    )}
+                    <span>{row.status}{row.match_type ? ` · ${row.match_type}` : ''}</span>
+                  </div>
                   {row.trip_id && <div className="mt-1 font-mono text-[10px]">{row.trip_id}</div>}
                   {row.event_type && <div className="text-[10px]">{row.event_type}</div>}
                 </td>
@@ -316,23 +345,87 @@ export function BankReconciliationClient() {
                       <option value="">Select a candidate</option>
                       {row.candidates.map((candidate) => (
                         <option key={`${candidate.tripId}:${candidate.eventType}`} value={`${candidate.tripId}:${candidate.eventType}`}>
-                          {candidate.lrNumber} · {candidate.eventType}{candidate.exact ? ' · exact' : ' · partial'}
+                          {candidate.lrNumber} · {candidate.eventType}{candidate.exact ? ' · exact' : ' · partial'}{candidate.hint ? ` (${candidate.hint})` : ''}
                         </option>
                       ))}
                     </select>
+                  )}
+                  {row.status === 'REVIEW' && row.candidates.length === 0 && (
+                    <div className="mt-2 space-y-1.5">
+                      <input
+                        value={manualMap[row.id]?.tripId || ''}
+                        onChange={(event) =>
+                          setManualMap((current) => ({
+                            ...current,
+                            [row.id]: {
+                              tripId: event.target.value,
+                              eventType:
+                                current[row.id]?.eventType ||
+                                (row.direction === 'CREDIT' ? 'CLIENT_ADV_IN' : 'TRUCK_ADV_OUT'),
+                            },
+                          }))
+                        }
+                        placeholder="Active Trip UUID for manual link"
+                        className="w-full rounded border border-stone-300 bg-white p-1.5 font-mono text-[11px]"
+                      />
+                      <select
+                        value={
+                          manualMap[row.id]?.eventType ||
+                          (row.direction === 'CREDIT' ? 'CLIENT_ADV_IN' : 'TRUCK_ADV_OUT')
+                        }
+                        onChange={(event) =>
+                          setManualMap((current) => ({
+                            ...current,
+                            [row.id]: {
+                              tripId: current[row.id]?.tripId || '',
+                              eventType: event.target.value,
+                            },
+                          }))
+                        }
+                        className="w-full rounded border border-stone-300 bg-white p-1.5 text-[11px]"
+                      >
+                        {row.direction === 'CREDIT' ? (
+                          <>
+                            <option value="CLIENT_ADV_IN">CLIENT_ADV_IN</option>
+                            <option value="CLIENT_BAL_IN">CLIENT_BAL_IN</option>
+                          </>
+                        ) : (
+                          <>
+                            <option value="TRUCK_ADV_OUT">TRUCK_ADV_OUT</option>
+                            <option value="TRUCK_BAL_OUT">TRUCK_BAL_OUT</option>
+                          </>
+                        )}
+                      </select>
+                    </div>
+                  )}
+                  {row.status === 'REVIEW' && (
+                    <input
+                      value={reviewNotes[row.id] || ''}
+                      onChange={(event) =>
+                        setReviewNotes((current) => ({
+                          ...current,
+                          [row.id]: event.target.value,
+                        }))
+                      }
+                      placeholder="Optional review note..."
+                      className="mt-2 w-full rounded border border-stone-300 bg-white p-1.5 text-[11px]"
+                    />
                   )}
                 </td>
                 <td className="p-3">
                   {row.status === 'REVIEW' && (
                     <div className="flex flex-col gap-2">
-                      {row.candidates.length > 0 && (
-                        <button
-                          type="button"
-                          disabled={busy || !selectedCandidates[row.id]}
-                          onClick={() => void updateReview(row, 'map')}
-                          className="rounded bg-stone-800 px-2 py-1.5 text-[10px] font-bold text-white disabled:opacity-50"
-                        >Confirm match</button>
-                      )}
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          (row.candidates.length > 0
+                            ? !selectedCandidates[row.id]
+                            : !manualMap[row.id]?.tripId)
+                        }
+                        onClick={() => void updateReview(row, 'map')}
+                        className="rounded bg-stone-800 px-2 py-1.5 text-[10px] font-bold text-white disabled:opacity-50"
+                      >Confirm match</button>
                       <button
                         type="button"
                         disabled={busy}

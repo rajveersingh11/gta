@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getServerSession } from '@/lib/auth/session';
 import { enforceApiRateLimit } from '@/lib/api/rateLimit';
+import { matchesDeclaredMime } from '@/lib/utils/fileSignatures';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/server';
 import {
   deletePrivateObject,
@@ -28,6 +29,11 @@ const downtimeSchema = z.object({
 const closeDowntimeSchema = z.object({
   action: z.literal('closeDowntime'),
   id: z.string().uuid(),
+});
+const reviewCostSchema = z.object({
+  action: z.enum(['approveCost', 'rejectCost', 'voidCost']),
+  id: z.string().uuid(),
+  note: z.string().trim().max(500).optional(),
 });
 
 type Interval = { start: number; end: number };
@@ -93,8 +99,14 @@ export async function GET(req: Request) {
     const startDate = startIso.slice(0, 10);
     const nowIso = new Date(end).toISOString();
 
-    const [vehiclesResult, recentTripsResult, activeTripsResult, costsResult, downtimeResult] =
-      await Promise.all([
+    const [
+      vehiclesResult,
+      recentTripsResult,
+      activeTripsResult,
+      overlappingFinishedResult,
+      costsResult,
+      downtimeResult,
+    ] = await Promise.all([
         client.from('vehicles').select('id, vehicle_number, created_at').order('vehicle_number').limit(1000),
         client.from('trips')
           .select('id, lr_number, vehicle_id, trip_date, departed_at, unloaded_at, pod_status, cancellation_status')
@@ -106,8 +118,14 @@ export async function GET(req: Request) {
           .eq('pod_status', 'In Transit')
           .not('vehicle_id', 'is', null)
           .limit(1000),
+        client.from('trips')
+          .select('id, lr_number, vehicle_id, trip_date, departed_at, unloaded_at, pod_status, cancellation_status')
+          .lt('trip_date', startDate)
+          .gte('unloaded_at', startIso)
+          .not('vehicle_id', 'is', null)
+          .limit(2000),
         client.from('trip_costs')
-          .select('id, trip_id, category, amount, description, evidence_ref, created_at')
+          .select('id, trip_id, category, amount, description, evidence_ref, status, approved_by, approved_at, review_note, created_at')
           .gte('created_at', startIso)
           .order('created_at', { ascending: false })
           .limit(2000),
@@ -121,15 +139,27 @@ export async function GET(req: Request) {
       vehiclesResult.error,
       recentTripsResult.error,
       activeTripsResult.error,
+      overlappingFinishedResult.error,
       costsResult.error,
       downtimeResult.error,
     ].find(Boolean);
     if (failed) throw new Error(`Unable to load fleet analytics: ${failed.message}`);
 
     const trips = new Map<string, NonNullable<typeof recentTripsResult.data>[number]>();
-    for (const trip of [...(recentTripsResult.data || []), ...(activeTripsResult.data || [])]) {
+    for (const trip of [
+      ...(recentTripsResult.data || []),
+      ...(activeTripsResult.data || []),
+      ...(overlappingFinishedResult.data || []),
+    ]) {
       trips.set(trip.id, trip);
     }
+    const truncationWarning =
+      (vehiclesResult.data?.length || 0) >= 1000 ||
+      (recentTripsResult.data?.length || 0) >= 5000 ||
+      (activeTripsResult.data?.length || 0) >= 1000 ||
+      (overlappingFinishedResult.data?.length || 0) >= 2000 ||
+      (costsResult.data?.length || 0) >= 2000 ||
+      (downtimeResult.data?.length || 0) >= 5000;
     const downtime = downtimeResult.data || [];
     const metrics = (vehiclesResult.data || []).map((vehicle) => {
       const availableStart = Math.max(start, Date.parse(vehicle.created_at));
@@ -194,10 +224,18 @@ export async function GET(req: Request) {
     const vehicleLabels = new Map(
       (vehiclesResult.data || []).map((vehicle) => [vehicle.id, vehicle.vehicle_number])
     );
+    const costByCategory: Record<string, number> = {};
+    for (const cost of costs) {
+      if (cost.status === 'REJECTED' || cost.status === 'VOID') continue;
+      costByCategory[cost.category] =
+        (costByCategory[cost.category] || 0) + Number(cost.amount);
+    }
     return NextResponse.json({
       days: rawDays,
+      truncationWarning,
       vehicles: metrics,
       costs,
+      costByCategory,
       vehicleOptions: vehiclesResult.data || [],
       tripOptions: [...trips.values()].map((trip) => ({
         id: trip.id,
@@ -282,6 +320,13 @@ export async function POST(req: Request) {
       let evidenceRef = cost.data.evidenceRef || null;
       let evidenceObjectPath: string | null = null;
       if (evidenceFile) {
+        const evidenceBytes = Buffer.from(await evidenceFile.arrayBuffer());
+        if (!matchesDeclaredMime(evidenceBytes, evidenceFile.type)) {
+          return NextResponse.json(
+            { error: 'Evidence file contents do not match the declared file type.' },
+            { status: 400 }
+          );
+        }
         const extension =
           evidenceFile.type === 'application/pdf'
             ? 'pdf'
@@ -295,7 +340,7 @@ export async function POST(req: Request) {
         evidenceRef = await uploadPrivateObject(
           'trip-cost-evidence',
           evidenceObjectPath,
-          Buffer.from(await evidenceFile.arrayBuffer()),
+          evidenceBytes,
           evidenceFile.type
         );
       }
@@ -390,16 +435,56 @@ export async function PATCH(req: Request) {
       900
     );
     if (limited) return limited;
-    const parsed = closeDowntimeSchema.safeParse(await req.json());
-    if (!parsed.success) return NextResponse.json({ error: 'Invalid downtime record.' }, { status: 400 });
+    const rawBody = await req.json();
+    const parsedClose = closeDowntimeSchema.safeParse(rawBody);
+    const parsedReview = reviewCostSchema.safeParse(rawBody);
+    if (!parsedClose.success && !parsedReview.success) {
+      return NextResponse.json({ error: 'Invalid fleet update request.' }, { status: 400 });
+    }
     if (!isSupabaseAdminConfigured()) {
       return NextResponse.json({ error: 'Persistent fleet operations storage is required.' }, { status: 503 });
     }
     const now = new Date().toISOString();
+    if (parsedReview.success) {
+      const nextStatus =
+        parsedReview.data.action === 'approveCost'
+          ? 'APPROVED'
+          : parsedReview.data.action === 'rejectCost'
+            ? 'REJECTED'
+            : 'VOID';
+      const allowedFrom =
+        nextStatus === 'VOID' ? ['PENDING', 'APPROVED'] : ['PENDING'];
+      const { data, error } = await createSupabaseAdminClient()
+        .from('trip_costs')
+        .update({
+          status: nextStatus,
+          approved_by: session.uid,
+          approved_at: now,
+          review_note: parsedReview.data.note || null,
+        })
+        .eq('id', parsedReview.data.id)
+        .in('status', allowedFrom)
+        .select('trip_id')
+        .maybeSingle();
+      if (error) throw new Error(`Unable to update trip cost status: ${error.message}`);
+      if (!data) {
+        return NextResponse.json(
+          { error: 'Trip cost cannot transition from its current status.' },
+          { status: 409 }
+        );
+      }
+      await recordOperationalAudit(req, session, {
+        action: 'TRIP_COST_REVIEWED',
+        entityType: 'trip',
+        entityId: data.trip_id,
+        details: { costId: parsedReview.data.id, status: nextStatus },
+      });
+      return NextResponse.json({ success: true, status: nextStatus });
+    }
     const { data, error } = await createSupabaseAdminClient()
       .from('vehicle_downtime')
       .update({ ends_at: now })
-      .eq('id', parsed.data.id)
+      .eq('id', parsedClose.data!.id)
       .is('ends_at', null)
       .select('vehicle_id')
       .maybeSingle();
@@ -409,7 +494,7 @@ export async function PATCH(req: Request) {
       action: 'VEHICLE_DOWNTIME_CLOSED',
       entityType: 'vehicle',
       entityId: data.vehicle_id,
-      details: { downtimeId: parsed.data.id },
+      details: { downtimeId: parsedClose.data!.id },
     });
     return NextResponse.json({ success: true });
   } catch (error) {

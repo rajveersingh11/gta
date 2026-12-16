@@ -5,6 +5,7 @@ import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { hasPartnerIdentity, ownsVehicle } from '@/lib/auth/authorization';
 import { getServerSession } from '@/lib/auth/session';
 import { getTripBundle } from '@/lib/data/repository';
+import { enqueueTripLifecycleNotice } from '@/lib/notifications/delivery';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/server';
 
 const requestSchema = z.object({ reason: z.string().trim().min(10).max(500) });
@@ -100,6 +101,13 @@ export async function POST(
         requesterRole: session.role,
         financialReviewRequired,
       },
+    });
+    await enqueueTripLifecycleNotice({
+      tripId,
+      clientId: bundle.client.id,
+      eventType: 'TRIP_CANCELLATION',
+      message: `A cancellation request was submitted for shipment ${bundle.trip.lr_number} and is pending admin review.`,
+      idempotencyKey: `cancel-req:${cancellation.id}`,
     });
     return NextResponse.json({ cancellation }, { status: 201 });
   } catch (error) {

@@ -157,11 +157,16 @@ export function TrackClient() {
             {result.expected_delivery_at && (
               <div className="rounded-xl bg-[#f6f4f1] p-3 sm:col-span-3">
                 <div className="text-[10px] font-bold uppercase text-stone-500">
-                  Expected Delivery
+                  Expected Delivery · {result.eta_source === 'GPS_ESTIMATE' ? 'GPS Estimate' : 'Manual Dispatch ETA'}
                 </div>
                 <div className="mt-1 font-mono font-bold text-[#24211f]">
                   {new Date(result.expected_delivery_at).toLocaleString('en-IN')}
                 </div>
+                {result.eta_updated_at && (
+                  <div className="mt-0.5 text-[11px] text-stone-500">
+                    Updated {new Date(result.eta_updated_at).toLocaleString('en-IN')}
+                  </div>
+                )}
               </div>
             )}
           </div>

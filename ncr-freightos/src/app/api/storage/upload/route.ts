@@ -5,6 +5,7 @@ import { recordOperationalAudit } from '@/lib/audit/operations';
 import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { hasPartnerIdentity, ownsVehicle } from '@/lib/auth/authorization';
 import { getTripBundle } from '@/lib/data/repository';
+import { matchesDeclaredMime } from '@/lib/utils/fileSignatures';
 import {
   resolveSignedUrl,
   StorageBucket,
@@ -43,7 +44,11 @@ export async function POST(req: Request) {
     if (!(file instanceof File)) {
       return NextResponse.json({ error: 'File is required.' }, { status: 400 });
     }
-    if (bucket !== 'pod-photos' && bucket !== 'kyc-docs') {
+    if (
+      bucket !== 'pod-photos' &&
+      bucket !== 'kyc-docs' &&
+      bucket !== 'halting-evidence'
+    ) {
       return NextResponse.json({ error: 'Invalid private bucket.' }, { status: 400 });
     }
 
@@ -135,7 +140,52 @@ export async function POST(req: Request) {
       }
     }
 
+    if (bucket === 'halting-evidence') {
+      if (!session || (session.role !== 'admin' && session.role !== 'partner')) {
+        return NextResponse.json(
+          { error: 'Admin or owning partner access required for halting evidence.' },
+          { status: 403 }
+        );
+      }
+      if (!tripId) {
+        return NextResponse.json({ error: 'tripId is required.' }, { status: 400 });
+      }
+      if (session.role === 'partner' && !hasPartnerIdentity(session)) {
+        return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
+      }
+      const bundle = await getTripBundle(
+        tripId,
+        session.role === 'partner'
+          ? { ownerPan: session.ownerPan, ownerPhone: session.ownerPhone || session.phone }
+          : undefined
+      );
+      if (!bundle) {
+        return NextResponse.json({ error: 'Trip not found.' }, { status: 404 });
+      }
+      if (session.role === 'partner' && !ownsVehicle(session, bundle.vehicle)) {
+        return NextResponse.json({ error: 'Unauthorized halting evidence upload.' }, { status: 403 });
+      }
+      if (!ALLOWED_DOC_TYPES.has(file.type)) {
+        return NextResponse.json(
+          { error: 'Only PDF, JPEG, PNG, or WebP files are allowed for halting evidence.' },
+          { status: 400 }
+        );
+      }
+      if (file.size === 0 || file.size > MAX_DOC_BYTES) {
+        return NextResponse.json(
+          { error: 'Halting evidence must be a non-empty file under 5 MB.' },
+          { status: 400 }
+        );
+      }
+    }
+
     const bytes = Buffer.from(await file.arrayBuffer());
+    if (!matchesDeclaredMime(bytes, file.type)) {
+      return NextResponse.json(
+        { error: 'Uploaded file contents do not match the declared file type.' },
+        { status: 400 }
+      );
+    }
     const ext =
       file.type === 'application/pdf'
         ? 'pdf'
@@ -148,7 +198,9 @@ export async function POST(req: Request) {
     const objectPath =
       bucket === 'pod-photos'
         ? `trips/${tripId}/${key}_${Date.now()}.${ext}`
-        : `firm/${key}_${Date.now()}.${ext}`;
+        : bucket === 'halting-evidence'
+          ? `trips/${tripId}/halting-evidence/${key}_${Date.now()}.${ext}`
+          : `firm/${key}_${Date.now()}.${ext}`;
 
     const storageRef = await uploadPrivateObject(
       bucket,
@@ -159,8 +211,8 @@ export async function POST(req: Request) {
     const signedUrl = await resolveSignedUrl(storageRef, 900, driverToken || undefined);
     await recordOperationalAudit(req, session, {
       action: 'STORAGE_UPLOADED',
-      entityType: bucket === 'pod-photos' ? 'trip' : 'firm_settings',
-      entityId: bucket === 'pod-photos' ? tripId : 'default',
+      entityType: bucket === 'kyc-docs' ? 'firm_settings' : 'trip',
+      entityId: bucket === 'kyc-docs' ? 'default' : tripId,
       details: {
         bucket,
         contentType: file.type,

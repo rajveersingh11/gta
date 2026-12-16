@@ -110,13 +110,46 @@ export function KycDetailClient({
     }
   }
 
-  async function handleReviewClaim(claimId: string, decision: 'APPROVED' | 'REJECTED') {
+  const [claimSplits, setClaimSplits] = useState<
+    Record<string, { clientAmount: string; truckAmount: string; note: string }>
+  >({});
+
+  function getHaltingEvidencePath(reference?: string | null): string | null {
+    if (!reference) return null;
+    const prefix = 'sandbox:halting-evidence:';
+    const path = reference.startsWith(prefix)
+      ? reference.slice(prefix.length)
+      : reference.startsWith('halting-evidence:')
+        ? reference.slice('halting-evidence:'.length)
+        : '';
+    return path.includes('/halting-evidence/') ? path : null;
+  }
+
+  async function handleReviewClaim(
+    claim: HaltingClaim,
+    decision: 'APPROVED' | 'REJECTED'
+  ) {
+    const split = claimSplits[claim.id];
+    const clientAmount =
+      decision === 'APPROVED'
+        ? Math.max(0, Number(split?.clientAmount ?? claim.amount))
+        : undefined;
+    const truckAmount =
+      decision === 'APPROVED'
+        ? Math.max(0, Number(split?.truckAmount ?? claim.amount))
+        : undefined;
     setBusy(true);
     try {
       const res = await fetch('/api/halting-claims', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ claimId, decision }),
+        body: JSON.stringify({
+          claimId: claim.id,
+          decision,
+          clientAmount,
+          truckAmount,
+          reviewNote: split?.note || undefined,
+        }),
       });
       const json = (await res.json()) as {
         claim?: HaltingClaim;
@@ -126,7 +159,7 @@ export function KycDetailClient({
       if (!res.ok || !json.claim) {
         throw new Error(json.error || 'Failed to review claim');
       }
-      setClaims((prev) => prev.map((c) => (c.id === claimId ? json.claim! : c)));
+      setClaims((prev) => prev.map((c) => (c.id === claim.id ? json.claim! : c)));
       if (json.bundle) setBundle(json.bundle);
       pushToast(`Halting claim ${decision.toLowerCase()}.`, 'success');
     } catch (err) {
@@ -405,28 +438,104 @@ export function KycDetailClient({
                       <span className="text-[#e85d3f]">{formatINR(c.amount)}</span>
                     </div>
                     {c.reason && <p className="mt-1 text-stone-600">{c.reason}</p>}
+                    {getHaltingEvidencePath(c.evidence_ref) && (
+                      <a
+                        href={`/api/storage/file?bucket=halting-evidence&path=${encodeURIComponent(getHaltingEvidencePath(c.evidence_ref)!)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-1 inline-block font-semibold text-[#e85d3f] underline"
+                      >
+                        View Supporting Evidence
+                      </a>
+                    )}
                     {c.status === 'PENDING' ? (
-                      <div className="mt-2.5 flex gap-2">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleReviewClaim(c.id, 'APPROVED')}
-                          className="flex-1 rounded-lg bg-emerald-700 py-1.5 font-bold text-white"
-                        >
-                          Approve &amp; Add to Bill
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleReviewClaim(c.id, 'REJECTED')}
-                          className="rounded-lg border border-stone-300 px-3 py-1.5 font-bold text-stone-700"
-                        >
-                          Reject
-                        </button>
+                      <div className="mt-2.5 space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="text-[10px] font-semibold text-stone-600">
+                            Client Bill (₹)
+                            <input
+                              type="number"
+                              min={0}
+                              value={claimSplits[c.id]?.clientAmount ?? String(c.amount)}
+                              onChange={(e) =>
+                                setClaimSplits((prev) => ({
+                                  ...prev,
+                                  [c.id]: {
+                                    clientAmount: e.target.value,
+                                    truckAmount: prev[c.id]?.truckAmount ?? String(c.amount),
+                                    note: prev[c.id]?.note ?? '',
+                                  },
+                                }))
+                              }
+                              className="mt-0.5 w-full rounded border border-stone-300 px-2 py-1 font-mono"
+                            />
+                          </label>
+                          <label className="text-[10px] font-semibold text-stone-600">
+                            Truck Pay (₹)
+                            <input
+                              type="number"
+                              min={0}
+                              value={claimSplits[c.id]?.truckAmount ?? String(c.amount)}
+                              onChange={(e) =>
+                                setClaimSplits((prev) => ({
+                                  ...prev,
+                                  [c.id]: {
+                                    clientAmount: prev[c.id]?.clientAmount ?? String(c.amount),
+                                    truckAmount: e.target.value,
+                                    note: prev[c.id]?.note ?? '',
+                                  },
+                                }))
+                              }
+                              className="mt-0.5 w-full rounded border border-stone-300 px-2 py-1 font-mono"
+                            />
+                          </label>
+                        </div>
+                        <input
+                          value={claimSplits[c.id]?.note ?? ''}
+                          onChange={(e) =>
+                            setClaimSplits((prev) => ({
+                              ...prev,
+                              [c.id]: {
+                                clientAmount: prev[c.id]?.clientAmount ?? String(c.amount),
+                                truckAmount: prev[c.id]?.truckAmount ?? String(c.amount),
+                                note: e.target.value,
+                              },
+                            }))
+                          }
+                          placeholder="Optional review note..."
+                          className="w-full rounded border border-stone-300 px-2 py-1 text-[11px]"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleReviewClaim(c, 'APPROVED')}
+                            className="flex-1 rounded-lg bg-emerald-700 py-1.5 font-bold text-white"
+                          >
+                            Approve &amp; Post Split
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleReviewClaim(c, 'REJECTED')}
+                            className="rounded-lg border border-stone-300 px-3 py-1.5 font-bold text-stone-700"
+                          >
+                            Reject
+                          </button>
+                        </div>
                       </div>
                     ) : (
-                      <div className="mt-1.5 font-mono text-[10px] font-bold text-stone-500">
-                        STATUS: {c.status}
+                      <div className="mt-1.5 space-y-0.5 font-mono text-[10px] font-bold text-stone-500">
+                        <div>
+                          STATUS: {c.status}
+                          {c.status === 'APPROVED' &&
+                            ` • Client ${formatINR(c.client_amount ?? c.amount)} / Truck ${formatINR(c.truck_amount ?? c.amount)}`}
+                        </div>
+                        {c.review_note && (
+                          <div className="font-sans font-normal text-stone-600">
+                            Note: {c.review_note}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

@@ -520,11 +520,81 @@ async function run() {
     });
     assert.equal(arbitraryCostEvidence.res.status, 400);
 
-    const auditHistory = await fetchText('/api/admin/audit?entityType=trip&limit=20', {
+    const auditHistory = await fetchText('/api/admin/audit?entityType=trip&actorRole=admin&limit=20', {
       headers: { cookie: adminCookie },
     });
     assert.equal(auditHistory.res.status, 200);
-    assert.ok(Array.isArray(JSON.parse(auditHistory.text).events));
+    const auditHistoryJson = JSON.parse(auditHistory.text);
+    assert.ok(Array.isArray(auditHistoryJson.events));
+    assert.ok(typeof auditHistoryJson.total === 'number');
+
+    const auditCsv = await fetchText('/api/admin/audit?format=csv&limit=10', {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(auditCsv.res.status, 200);
+    assert.ok((auditCsv.res.headers.get('content-type') || '').includes('text/csv'));
+    assert.ok(auditCsv.text.startsWith('created_at,action,'));
+
+    const auditJsonExport = await fetchText('/api/admin/audit?format=json&limit=10', {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(auditJsonExport.res.status, 200);
+    assert.ok(Array.isArray(JSON.parse(auditJsonExport.text).events));
+
+    const usersForbidden = await fetchText('/api/admin/users', {
+      headers: { cookie: sharmaCookie },
+    });
+    assert.equal(usersForbidden.res.status, 403);
+
+    const usersList = await fetchText('/api/admin/users', {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(usersList.res.status, 200);
+    const usersJson = JSON.parse(usersList.text).users;
+    const adminRow = usersJson.find((u) => u.email === 'admin@ncrfreightos.in');
+    assert.ok(adminRow && !('password_hash' in adminRow));
+
+    const selfDisable = await fetchText('/api/admin/users', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ userId: adminRow.id, isActive: false }),
+    });
+    assert.equal(selfDisable.res.status, 409, 'Admin must not self-deactivate');
+
+    const disableClient = await fetchText('/api/admin/users', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        userId: clientUserId,
+        isActive: false,
+        reason: 'Wave B deactivation check',
+      }),
+    });
+    assert.equal(disableClient.res.status, 200);
+    const disabledClientPage = await fetch(`${BASE_URL}/client/book`, {
+      headers: { cookie: clientCookie },
+      redirect: 'manual',
+    });
+    assert.equal(disabledClientPage.status, 307);
+
+    const disabledReLogin = await fetchText('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: `neha-${TEST_SUFFIX}@testfactory.in`,
+        password: 'Password123',
+        portalRole: 'client',
+      }),
+    });
+    assert.equal(disabledReLogin.res.status, 403, 'Deactivated user must not log in');
+
+    const reactivateClient = await fetchText('/api/admin/users', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ userId: clientUserId, isActive: true }),
+    });
+    assert.equal(reactivateClient.res.status, 200);
+    console.log('✓ Admin Users RBAC, deactivation, re-login block, and audit export verified');
 
     const revokeClientSessions = await fetchText('/api/admin/sessions/revoke', {
       method: 'POST',
@@ -547,6 +617,7 @@ async function run() {
       '/admin/kyc/33333333-3333-4333-8333-333333333302',
       '/admin/audit',
       '/admin/account-changes',
+      '/admin/users',
     ]) {
       const { res } = await fetchText(r, { headers: { cookie: adminCookie } });
       assert.equal(res.status, 200, `Expected 200 for ${r}`);
@@ -612,8 +683,26 @@ async function run() {
     });
     assert.equal(badPhotoRef.res.status, 400, 'Expected 400 for arbitrary photoUrl');
 
+    const spoofedJpegForm = new FormData();
+    spoofedJpegForm.append('file', new Blob([Buffer.from('not-a-real-jpeg')], { type: 'image/jpeg' }), 'spoof.jpg');
+    spoofedJpegForm.append('bucket', 'pod-photos');
+    spoofedJpegForm.append('key', 'seal');
+    spoofedJpegForm.append('tripId', '33333333-3333-4333-8333-333333333302');
+    const spoofedJpegUpload = await fetch(`${BASE_URL}/api/storage/upload`, {
+      method: 'POST',
+      headers: { cookie: adminCookie, origin: BASE_URL },
+      body: spoofedJpegForm,
+    });
+    assert.equal(spoofedJpegUpload.status, 400, 'Expected 400 for spoofed JPEG magic bytes');
+
     const photoForm = new FormData();
-    photoForm.append('file', new Blob([Buffer.from('fake-jpeg-bytes')], { type: 'image/jpeg' }), 'seal.jpg');
+    photoForm.append(
+      'file',
+      new Blob([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46])], {
+        type: 'image/jpeg',
+      }),
+      'seal.jpg'
+    );
     photoForm.append('bucket', 'pod-photos');
     photoForm.append('key', 'seal');
     photoForm.append('tripId', '33333333-3333-4333-8333-333333333302');
@@ -681,7 +770,20 @@ async function run() {
     );
     console.log('✓ Firm Settings RBAC, Audit, Security Headers & 4 Static Doc Upload verified');
 
-    // 8. Partner Halting Claim + Admin Approval
+    // 8. Partner Halting Claim (Evidence + Split Approval + Atomic Guard)
+    const haltEvForm = new FormData();
+    haltEvForm.append('file', new Blob([Buffer.from('%PDF-1.4 halting proof')], { type: 'application/pdf' }), 'gate-slip.pdf');
+    haltEvForm.append('bucket', 'halting-evidence');
+    haltEvForm.append('key', 'detention');
+    haltEvForm.append('tripId', '33333333-3333-4333-8333-333333333301');
+    const haltEvUpload = await fetch(`${BASE_URL}/api/storage/upload`, {
+      method: 'POST',
+      headers: { cookie: sharmaCookie, origin: BASE_URL },
+      body: haltEvForm,
+    });
+    assert.equal(haltEvUpload.status, 200, 'Expected 200 for halting-evidence upload');
+    const haltEvJson = await haltEvUpload.json();
+
     const haltPost = await fetchText('/api/halting-claims', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', cookie: sharmaCookie },
@@ -689,21 +791,54 @@ async function run() {
         tripId: '33333333-3333-4333-8333-333333333301',
         days: 1,
         reason: 'Factory gate detention > 24h',
+        evidenceRef: haltEvJson.storageRef,
       }),
     });
     assert.equal(haltPost.res.status, 201, `Halting claim failed: ${haltPost.text}`);
     const haltClaim = JSON.parse(haltPost.text).claim;
     assert.equal(haltClaim.amount, 1200);
+    assert.equal(haltClaim.evidence_ref, haltEvJson.storageRef);
+
+    const haltEvView = await fetch(`${BASE_URL}${haltEvJson.signedUrl}`, {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(haltEvView.status, 200, 'Admin must be able to view halting evidence');
 
     const haltApprove = await fetchText('/api/halting-claims', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', cookie: adminCookie },
-      body: JSON.stringify({ claimId: haltClaim.id, decision: 'APPROVED' }),
+      body: JSON.stringify({
+        claimId: haltClaim.id,
+        decision: 'APPROVED',
+        clientAmount: 600,
+        truckAmount: 1200,
+        reviewNote: 'Client split 50% approved',
+      }),
     });
     assert.equal(haltApprove.res.status, 200);
     const approvedJson = JSON.parse(haltApprove.text);
+    assert.equal(approvedJson.bundle.financials.client_halting, 600);
     assert.equal(approvedJson.bundle.financials.truck_halting, 1200);
-    console.log('✓ Partner Halting Claim + Admin Approval ledger update verified');
+    assert.equal(approvedJson.claim.review_note, 'Client split 50% approved');
+
+    const haltDupApprove = await fetchText('/api/halting-claims', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ claimId: haltClaim.id, decision: 'APPROVED' }),
+    });
+    assert.equal(haltDupApprove.res.status, 409, 'Already-reviewed halting claim must return 409');
+
+    const etaIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const etaUpdate = await fetchText('/api/trips/33333333-3333-4333-8333-333333333302', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ action: 'update_eta', expectedDeliveryAt: etaIso }),
+    });
+    assert.equal(etaUpdate.res.status, 200);
+    const etaTrip = JSON.parse(etaUpdate.text).bundle.trip;
+    assert.equal(etaTrip.eta_source, 'MANUAL');
+    assert.ok(etaTrip.eta_updated_at);
+    console.log('✓ Halting evidence, split approval, atomic guard & ETA metadata verified');
 
     // 9. Sandbox Phone OTP Login
     const otpLogin = await fetchText('/api/auth/login', {

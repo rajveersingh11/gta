@@ -78,6 +78,16 @@ export function ClientShipmentsView({ bundles }: { bundles: TripBundle[] }) {
                   {b.trip.origin_hub} → <strong>{b.trip.destination_hub}</strong> •{' '}
                   {b.trip.goods_description}
                 </div>
+                {b.trip.expected_delivery_at && (
+                  <div className="mt-1 font-mono text-[11px] text-stone-600">
+                    ETA: {new Date(b.trip.expected_delivery_at).toLocaleString('en-IN')} (
+                    {b.trip.eta_source === 'GPS_ESTIMATE' ? 'GPS Estimate' : 'Manual Dispatch ETA'}
+                    {b.trip.eta_updated_at
+                      ? `, updated ${new Date(b.trip.eta_updated_at).toLocaleString('en-IN')}`
+                      : ''}
+                    )
+                  </div>
+                )}
               </div>
               <div className="text-right font-mono text-xs">
                 <div className="font-bold text-[#24211f]">

@@ -2,16 +2,85 @@ import crypto from 'crypto';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/server';
 
 export type NotificationChannel = 'EMAIL' | 'WHATSAPP';
+export type NotificationEventType =
+  | 'ETA_UPDATE'
+  | 'POD_REMINDER'
+  | 'TRIP_EXCEPTION'
+  | 'DRIVER_ASSIGNED'
+  | 'TRIP_CANCELLATION'
+  | 'CLIENT_CHANGE'
+  | 'HALTING_CLAIM';
 
 export interface QueuedNotification {
   id: string;
   trip_id: string;
   channel: NotificationChannel;
   recipient: string;
-  event_type: string;
+  event_type: NotificationEventType;
   message: string;
   idempotency_key: string;
   attempts: number;
+}
+
+export async function enqueueTripLifecycleNotice(input: {
+  tripId: string;
+  clientId: string;
+  eventType: NotificationEventType;
+  message: string;
+  idempotencyKey: string;
+}): Promise<void> {
+  if (!isSupabaseAdminConfigured()) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('Persistent notification storage must be configured in production.');
+    }
+    return;
+  }
+
+  const client = createSupabaseAdminClient();
+  const { data: preferences, error: preferenceError } = await client
+    .from('notification_preferences')
+    .select('channel')
+    .eq('client_id', input.clientId)
+    .eq('event_type', input.eventType)
+    .eq('enabled', true);
+  if (preferenceError) {
+    throw new Error(`Unable to load notification preferences: ${preferenceError.message}`);
+  }
+  if (!preferences?.length) return;
+
+  const { data: contact, error: contactError } = await client
+    .from('clients')
+    .select('accounts_email, dispatch_whatsapp')
+    .eq('id', input.clientId)
+    .maybeSingle();
+  if (contactError) {
+    throw new Error(`Unable to load notification recipient: ${contactError.message}`);
+  }
+  if (!contact) return;
+
+  const rows = preferences.flatMap(({ channel }) => {
+    const recipient =
+      channel === 'EMAIL' ? contact.accounts_email : contact.dispatch_whatsapp;
+    if (!recipient?.trim()) return [];
+    return [
+      {
+        trip_id: input.tripId,
+        channel,
+        recipient: recipient.trim(),
+        event_type: input.eventType,
+        message: input.message.slice(0, 1000),
+        idempotency_key: `${input.idempotencyKey}:${channel}`,
+      },
+    ];
+  });
+  if (!rows.length) return;
+
+  const { error } = await client
+    .from('trip_notifications')
+    .upsert(rows, { onConflict: 'idempotency_key', ignoreDuplicates: true });
+  if (error) {
+    throw new Error(`Unable to queue ${input.eventType} notification: ${error.message}`);
+  }
 }
 
 export async function enqueueEtaUpdate(input: {
@@ -232,6 +301,9 @@ export async function dispatchQueuedNotifications(req: Request): Promise<{
   const result = { claimed: rows.length, sent: 0, retried: 0, failed: 0 };
   for (const notification of rows) {
     let deliveryError: string | null = null;
+    let httpStatus: number | null = null;
+    let providerMessageId: string | null = null;
+    let responseSnippet: string | null = null;
     try {
       const response = await fetch(provider.url, {
         method: 'POST',
@@ -250,23 +322,63 @@ export async function dispatchQueuedNotifications(req: Request): Promise<{
         cache: 'no-store',
         signal: AbortSignal.timeout(10_000),
       });
+      httpStatus = response.status;
+      const rawText = await response.text().catch(() => '');
+      responseSnippet = rawText ? rawText.slice(0, 300) : null;
+      if (rawText) {
+        try {
+          const parsedBody = JSON.parse(rawText) as {
+            id?: unknown;
+            messageId?: unknown;
+            message_id?: unknown;
+          };
+          const candidateId =
+            parsedBody.messageId || parsedBody.message_id || parsedBody.id;
+          if (typeof candidateId === 'string' && candidateId.trim()) {
+            providerMessageId = candidateId.trim().slice(0, 128);
+          }
+        } catch {
+          // Non-JSON provider response; keep truncated snippet only.
+        }
+      }
       if (!response.ok) deliveryError = `Provider returned HTTP ${response.status}.`;
     } catch (error) {
       deliveryError = error instanceof Error ? error.message.slice(0, 300) : 'Provider request failed.';
     }
 
     const terminal = Boolean(deliveryError && notification.attempts >= 5);
+    const attemptNow = new Date().toISOString();
+    const { error: attemptError } = await client
+      .from('trip_notification_attempts')
+      .insert({
+        notification_id: notification.id,
+        attempt_no: notification.attempts,
+        http_status: httpStatus,
+        provider_message_id: providerMessageId,
+        response_snippet: responseSnippet,
+        error_message: deliveryError,
+        attempted_at: attemptNow,
+      });
+    if (attemptError) {
+      throw new Error(
+        `Unable to record attempt history for notification ${notification.id}: ${attemptError.message}`
+      );
+    }
+
     const update = deliveryError
       ? {
           status: terminal ? 'FAILED' : 'PENDING',
+          provider_status_code: httpStatus,
           last_error: deliveryError,
           next_attempt_at: new Date(Date.now() + retryDelaySeconds(notification.attempts) * 1000).toISOString(),
-          updated_at: new Date().toISOString(),
+          updated_at: attemptNow,
         }
       : {
           status: 'SENT',
+          provider_message_id: providerMessageId,
+          provider_status_code: httpStatus,
           last_error: null,
-          updated_at: new Date().toISOString(),
+          updated_at: attemptNow,
         };
     const { error: updateError } = await client
       .from('trip_notifications')

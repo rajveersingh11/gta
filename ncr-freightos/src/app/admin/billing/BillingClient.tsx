@@ -50,7 +50,7 @@ export function BillingClient({
   );
 
   function buildWhatsAppShare(b: TripBundle): string {
-    const msg = `Namaste ${b.client.dispatch_contact || 'Sir'},\n\nLR & Dispatch Confirmation (${firm.trade_name}):\n• LR No: ${b.trip.lr_number}\n• Route: ${b.trip.origin_hub} -> ${b.trip.destination_hub}\n• Vehicle: ${b.vehicle?.vehicle_number || 'Assigned'} (${b.vehicle?.vehicle_type || 'Closed'})\n• Bolt Seal: ${b.trip.bolt_seal_number || 'Pending'}\n• E-Way Bill: ${b.trip.eway_bill_no || 'Part-B Pending'}\n• Total Freight (5% RCM): ${formatINR(b.financials.total_client_bill)}\n• 80% Advance on Gate-Out: ${formatINR(Math.round(b.financials.total_client_bill * 0.8))}\n\n0% TDS Exempt u/s 393(4).`;
+    const msg = `Namaste ${b.client.dispatch_contact || 'Sir'},\n\nLR & Dispatch Confirmation (${firm.trade_name}):\n• LR No: ${b.trip.lr_number}\n• Route: ${b.trip.origin_hub} -> ${b.trip.destination_hub}\n• Vehicle: ${b.vehicle?.vehicle_number || 'Assigned'} (${b.vehicle?.vehicle_type || 'Closed'})\n• Bolt Seal: ${b.trip.bolt_seal_number || 'Pending'}\n• E-Way Bill: ${b.trip.eway_bill_no || 'Part-B Pending'}\n• Total Freight (5% RCM): ${formatINR(b.financials.total_client_bill)}\n• 80% Advance on Gate-Out (base freight): ${formatINR(Math.round(b.financials.client_freight * 0.8))}\n\n0% TDS Exempt u/s 393(4).`;
     return formatWhatsAppUrl(b.client.dispatch_whatsapp, msg);
   }
 

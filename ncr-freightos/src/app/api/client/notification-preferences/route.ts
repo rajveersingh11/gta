@@ -6,7 +6,15 @@ import { recordOperationalAudit } from '@/lib/audit/operations';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/server';
 
 const preferenceSchema = z.object({
-  eventType: z.enum(['ETA_UPDATE', 'POD_REMINDER', 'TRIP_EXCEPTION']),
+  eventType: z.enum([
+    'ETA_UPDATE',
+    'POD_REMINDER',
+    'TRIP_EXCEPTION',
+    'DRIVER_ASSIGNED',
+    'TRIP_CANCELLATION',
+    'CLIENT_CHANGE',
+    'HALTING_CLAIM',
+  ]),
   channel: z.enum(['EMAIL', 'WHATSAPP']),
   enabled: z.boolean(),
 });

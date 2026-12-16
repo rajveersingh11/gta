@@ -8,6 +8,7 @@ import {
   getTripBundle,
   listClientAccountChangeRequests,
 } from '@/lib/data/repository';
+import { enqueueTripLifecycleNotice } from '@/lib/notifications/delivery';
 
 const accountChangesSchema = z
   .object({
@@ -119,6 +120,15 @@ export async function POST(req: Request) {
         changedFieldCount: Object.keys(parsed.data.changes).length,
       },
     });
+    if (tripId) {
+      await enqueueTripLifecycleNotice({
+        tripId,
+        clientId: session.clientId,
+        eventType: 'CLIENT_CHANGE',
+        message: 'Your invoice correction request has been submitted and is pending admin review.',
+        idempotencyKey: `client-change-req:${request.id}`,
+      });
+    }
     return NextResponse.json({ request }, { status: 201 });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to submit account request.';

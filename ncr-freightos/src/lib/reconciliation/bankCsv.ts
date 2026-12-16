@@ -4,6 +4,7 @@ export interface BankStatementRow {
   transactionDate: string;
   amount: number;
   direction: 'CREDIT' | 'DEBIT';
+  narration?: string;
 }
 
 function parseCsvGrid(content: string): string[][] {
@@ -54,6 +55,7 @@ export function parseBankStatementCsv(content: string): BankStatementRow[] {
   const positions = Object.fromEntries(
     required.map((header) => [header, headers.indexOf(header)])
   );
+  const narrationIndex = headers.indexOf('narration');
   const missing = required.filter((header) => positions[header] < 0);
   if (missing.length) {
     throw new Error(`CSV is missing required columns: ${missing.join(', ')}.`);
@@ -84,12 +86,15 @@ export function parseBankStatementCsv(content: string): BankStatementRow[] {
     if (rawDirection !== 'CREDIT' && rawDirection !== 'DEBIT') {
       throw new Error(`Row ${index + 2} direction must be CREDIT or DEBIT.`);
     }
+    const narration =
+      narrationIndex >= 0 ? cells[narrationIndex].trim().slice(0, 200) : undefined;
     return {
       rowNumber: index + 2,
       utrNumber: rawUtr,
       transactionDate: rawDate,
       amount: Number(rawAmount),
       direction: rawDirection,
+      ...(narration ? { narration } : {}),
     };
   });
 }

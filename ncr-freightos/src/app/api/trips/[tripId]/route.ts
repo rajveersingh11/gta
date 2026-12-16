@@ -3,7 +3,10 @@ import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { getServerSession } from '@/lib/auth/session';
 import { safeEqualString } from '@/lib/auth/security';
 import { recordOperationalAudit } from '@/lib/audit/operations';
-import { enqueueEtaUpdate } from '@/lib/notifications/delivery';
+import {
+  enqueueEtaUpdate,
+  enqueueTripLifecycleNotice,
+} from '@/lib/notifications/delivery';
 import { validateBoltSealFormat } from '@/lib/utils/compliance';
 import {
   hasPartnerIdentity,
@@ -341,6 +344,13 @@ export async function PATCH(
         entityId: tripId,
         details: { vehicleId: body.vehicle_id },
       });
+      await enqueueTripLifecycleNotice({
+        tripId,
+        clientId: updated.client.id,
+        eventType: 'DRIVER_ASSIGNED',
+        message: `Truck ${updated.vehicle?.vehicle_number || 'assigned'} and driver ${updated.trip.driver_name} are assigned to shipment ${updated.trip.lr_number}.`,
+        idempotencyKey: `driver-assigned:${tripId}:${updated.trip.vehicle_id || 'none'}:${updated.trip.driver_phone}`,
+      });
       return NextResponse.json({
         bundle:
           session.role === 'partner' ? toPartnerTripBundle(updated) : updated,
@@ -392,6 +402,13 @@ export async function PATCH(
         action: 'TRIP_DRIVER_ASSIGNED',
         entityType: 'trip',
         entityId: tripId,
+      });
+      await enqueueTripLifecycleNotice({
+        tripId,
+        clientId: updated.client.id,
+        eventType: 'DRIVER_ASSIGNED',
+        message: `Driver ${updated.trip.driver_name} has been assigned to shipment ${updated.trip.lr_number}.`,
+        idempotencyKey: `driver-assigned:${tripId}:${updated.trip.driver_phone}`,
       });
       return NextResponse.json({
         bundle:

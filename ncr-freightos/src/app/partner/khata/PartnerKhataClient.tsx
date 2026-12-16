@@ -20,6 +20,7 @@ export function PartnerKhataClient({
   const [tripId, setTripId] = useState(bundles[0]?.trip.id || '');
   const [days, setDays] = useState('1');
   const [reason, setReason] = useState('Detained at factory unloading dock beyond 24h free time');
+  const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
 
   const totalEarned = bundles.reduce((s, b) => s + b.financials.total_truck_pay, 0);
@@ -50,6 +51,27 @@ export function PartnerKhataClient({
     if (!tripId) return;
     setBusy(true);
     try {
+      let evidenceRef: string | undefined;
+      if (evidenceFile) {
+        const form = new FormData();
+        form.append('file', evidenceFile);
+        form.append('bucket', 'halting-evidence');
+        form.append('key', 'detention');
+        form.append('tripId', tripId);
+        const uploadRes = await fetch('/api/storage/upload', {
+          method: 'POST',
+          body: form,
+        });
+        const uploadJson = (await uploadRes.json()) as {
+          storageRef?: string;
+          error?: string;
+        };
+        if (!uploadRes.ok || !uploadJson.storageRef) {
+          throw new Error(uploadJson.error || 'Failed to upload halting evidence');
+        }
+        evidenceRef = uploadJson.storageRef;
+      }
+
       const res = await fetch('/api/halting-claims', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -57,6 +79,7 @@ export function PartnerKhataClient({
           tripId,
           days: Number(days || 1),
           reason,
+          evidenceRef,
         }),
       });
       const json = (await res.json()) as { claim?: HaltingClaim; error?: string };
@@ -64,6 +87,7 @@ export function PartnerKhataClient({
         throw new Error(json.error || 'Failed to submit halting claim');
       }
       setClaims((prev) => [json.claim!, ...prev]);
+      setEvidenceFile(null);
       setShowModal(false);
       pushToast(
         `Halting claim (${formatINR(json.claim.amount)}) sent for Admin Dispatch approval.`,
@@ -256,6 +280,17 @@ export function PartnerKhataClient({
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 p-2.5"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold">
+                  Supporting Evidence (Optional PDF/JPG/PNG/WebP ≤ 5 MB)
+                </label>
+                <input
+                  type="file"
+                  accept="application/pdf,image/jpeg,image/png,image/webp"
+                  onChange={(e) => setEvidenceFile(e.target.files?.[0] || null)}
+                  className="w-full rounded-xl border border-stone-300 p-2 text-[11px]"
                 />
               </div>
               <div className="rounded-xl bg-stone-100 p-3 font-mono font-bold text-[#24211f]">

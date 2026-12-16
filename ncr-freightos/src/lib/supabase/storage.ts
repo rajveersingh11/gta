@@ -5,7 +5,11 @@ import {
   isSupabaseAdminConfigured,
 } from '@/lib/supabase/server';
 
-export type StorageBucket = 'pod-photos' | 'kyc-docs' | 'trip-cost-evidence';
+export type StorageBucket =
+  | 'pod-photos'
+  | 'kyc-docs'
+  | 'trip-cost-evidence'
+  | 'halting-evidence';
 
 const SANDBOX_STORAGE_ROOT = path.join(process.cwd(), '.data', 'storage');
 
@@ -79,7 +83,8 @@ export async function resolveSignedUrl(
     (
       storedRef.startsWith('pod-photos:') ||
       storedRef.startsWith('kyc-docs:') ||
-      storedRef.startsWith('trip-cost-evidence:')
+      storedRef.startsWith('trip-cost-evidence:') ||
+      storedRef.startsWith('halting-evidence:')
     ) &&
     isSupabaseAdminConfigured()
   ) {

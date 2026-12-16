@@ -3,7 +3,14 @@
 import { useEffect, useState } from 'react';
 
 type Channel = 'EMAIL' | 'WHATSAPP';
-type EventType = 'ETA_UPDATE' | 'POD_REMINDER' | 'TRIP_EXCEPTION';
+type EventType =
+  | 'ETA_UPDATE'
+  | 'POD_REMINDER'
+  | 'TRIP_EXCEPTION'
+  | 'DRIVER_ASSIGNED'
+  | 'TRIP_CANCELLATION'
+  | 'CLIENT_CHANGE'
+  | 'HALTING_CLAIM';
 type Preferences = Record<EventType, Record<Channel, boolean>>;
 
 const CHANNELS: Array<{ value: Channel; label: string }> = [
@@ -27,6 +34,26 @@ const EVENTS: Array<{ value: EventType; label: string; description: string }> = 
     label: 'Overdue trip alerts',
     description: 'Receive a daily alert when an active trip is past its expected delivery time.',
   },
+  {
+    value: 'DRIVER_ASSIGNED',
+    label: 'Driver & truck assignment',
+    description: 'Receive a message when a fleet truck and driver are assigned to your shipment.',
+  },
+  {
+    value: 'TRIP_CANCELLATION',
+    label: 'Cancellation updates',
+    description: 'Receive updates when a cancellation request is submitted, approved, or rejected.',
+  },
+  {
+    value: 'CLIENT_CHANGE',
+    label: 'Account & invoice request updates',
+    description: 'Receive updates when your account or invoice correction requests are reviewed.',
+  },
+  {
+    value: 'HALTING_CLAIM',
+    label: 'Halting / detention claim updates',
+    description: 'Receive updates when a halting claim is logged or reviewed for your shipment.',
+  },
 ];
 
 function emptyPreferences(): Preferences {
@@ -34,6 +61,10 @@ function emptyPreferences(): Preferences {
     ETA_UPDATE: { EMAIL: false, WHATSAPP: false },
     POD_REMINDER: { EMAIL: false, WHATSAPP: false },
     TRIP_EXCEPTION: { EMAIL: false, WHATSAPP: false },
+    DRIVER_ASSIGNED: { EMAIL: false, WHATSAPP: false },
+    TRIP_CANCELLATION: { EMAIL: false, WHATSAPP: false },
+    CLIENT_CHANGE: { EMAIL: false, WHATSAPP: false },
+    HALTING_CLAIM: { EMAIL: false, WHATSAPP: false },
   };
 }
 

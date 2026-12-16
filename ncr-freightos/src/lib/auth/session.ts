@@ -6,6 +6,7 @@ import {
   createSupabaseAdminClient,
   isSupabaseAdminConfigured,
 } from '@/lib/supabase/server';
+import { findPortalUserById } from '@/lib/data/repository';
 
 const SESSION_COOKIE_NAME = 'ncr_freightos_session';
 const DEFAULT_DEV_SECRET = 'ncr-freightos-local-sandbox-only';
@@ -80,30 +81,52 @@ function parseToken(token: string | undefined): SessionTokenPayload | null {
   }
 }
 
+async function isPortalUserStillAuthorized(
+  session: SessionContext
+): Promise<boolean> {
+  if (session.isDemo || session.role === 'driver') return true;
+  const user = await findPortalUserById(session.uid);
+  if (!user) return true;
+  if (user.is_active === false) return false;
+  if (user.role !== session.role) return false;
+  if ((user.client_id || undefined) !== session.clientId) return false;
+  if ((user.owner_pan || undefined) !== session.ownerPan) return false;
+  if ((user.owner_phone || undefined) !== session.ownerPhone) return false;
+  return true;
+}
+
 async function isSessionActive(payload: SessionTokenPayload): Promise<boolean> {
   if (new Date(payload.expiresAt).getTime() <= Date.now()) return false;
   if (!isSupabaseAdminConfigured()) {
     if (process.env.NODE_ENV === 'production') return false;
     const stored = developmentSessions.get(payload.sessionId);
-    return Boolean(
-      stored &&
-        stored.session.uid === payload.session.uid &&
-        new Date(stored.expiresAt).getTime() > Date.now()
-    );
+    if (
+      !stored ||
+      stored.session.uid !== payload.session.uid ||
+      stored.session.role !== payload.session.role ||
+      new Date(stored.expiresAt).getTime() <= Date.now()
+    ) {
+      return false;
+    }
+    return isPortalUserStillAuthorized(payload.session);
   }
 
   const { data, error } = await createSupabaseAdminClient()
     .from('auth_sessions')
-    .select('user_id, expires_at, revoked_at')
+    .select('user_id, role, expires_at, revoked_at')
     .eq('id', payload.sessionId)
     .maybeSingle();
   if (error) throw new Error(`Unable to validate session: ${error.message}`);
-  return Boolean(
-    data &&
-      data.user_id === payload.session.uid &&
-      !data.revoked_at &&
-      new Date(data.expires_at).getTime() > Date.now()
-  );
+  if (
+    !data ||
+    data.user_id !== payload.session.uid ||
+    data.role !== payload.session.role ||
+    Boolean(data.revoked_at) ||
+    new Date(data.expires_at).getTime() <= Date.now()
+  ) {
+    return false;
+  }
+  return isPortalUserStillAuthorized(payload.session);
 }
 
 export async function createSessionToken(session: SessionContext): Promise<string> {

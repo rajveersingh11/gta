@@ -82,6 +82,18 @@ export async function POST(req: Request) {
         verified.phone_number
       );
       if (portalUser) {
+        if (portalUser.is_active === false) {
+          await recordAuthEvent(
+            req,
+            'LOGIN',
+            'FAILURE',
+            verified.email || verified.phone_number || 'firebase-user'
+          );
+          return NextResponse.json(
+            { error: 'This account has been deactivated. Contact Admin Dispatch.' },
+            { status: 403 }
+          );
+        }
         if (portalRole && portalUser.role !== portalRole) {
           await recordAuthEvent(
             req,
@@ -96,7 +108,7 @@ export async function POST(req: Request) {
             { status: 403 }
           );
         }
-        session = {
+      session = {
           role: portalUser.role,
           uid: verified.uid,
           displayName: portalUser.display_name,
@@ -131,7 +143,7 @@ export async function POST(req: Request) {
         }
         const resolvedRole = matchedClient ? 'client' : 'partner';
 
-        session = {
+      session = {
           role: resolvedRole,
           uid: verified.uid,
           email: verified.email,
@@ -162,6 +174,13 @@ export async function POST(req: Request) {
         );
       }
 
+      if (user.is_active === false) {
+        await recordAuthEvent(req, 'LOGIN', 'FAILURE', email);
+        return NextResponse.json(
+          { error: 'This account has been deactivated. Contact Admin Dispatch.' },
+          { status: 403 }
+        );
+      }
       if (portalRole && user.role !== portalRole) {
         await recordAuthEvent(req, 'LOGIN', 'FAILURE', email);
         return NextResponse.json(
@@ -213,6 +232,13 @@ export async function POST(req: Request) {
             error: `No ${portalRole || ''} account registered for this mobile number.`,
           },
           { status: 404 }
+        );
+      }
+      if (user.is_active === false) {
+        await recordAuthEvent(req, 'LOGIN', 'FAILURE', phone);
+        return NextResponse.json(
+          { error: 'This account has been deactivated. Contact Admin Dispatch.' },
+          { status: 403 }
         );
       }
       session = {

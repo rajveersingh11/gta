@@ -30,6 +30,7 @@ type Candidate = {
   lrNumber: string;
   eventType: 'CLIENT_ADV_IN' | 'CLIENT_BAL_IN' | 'TRUCK_ADV_OUT' | 'TRUCK_BAL_OUT';
   exact: boolean;
+  hint?: string;
 };
 
 const candidateSchema = z.object({
@@ -37,16 +38,33 @@ const candidateSchema = z.object({
   lrNumber: z.string(),
   eventType: z.enum(['CLIENT_ADV_IN', 'CLIENT_BAL_IN', 'TRUCK_ADV_OUT', 'TRUCK_BAL_OUT']),
   exact: z.boolean(),
+  hint: z.string().optional(),
 });
 
 function money(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+function daysBetween(isoA: string, isoB: string): number {
+  const a = Date.parse(isoA);
+  const b = Date.parse(isoB);
+  if (Number.isNaN(a) || Number.isNaN(b)) return Number.POSITIVE_INFINITY;
+  return Math.abs(a - b) / 86_400_000;
+}
+
 function findCandidates(row: BankStatementRow, bundles: Awaited<ReturnType<typeof listTripBundles>>): Candidate[] {
   const candidates: Candidate[] = [];
+  const normNarration = (row.narration || '').toUpperCase();
   for (const bundle of bundles) {
     if (bundle.trip.cancellation_status && bundle.trip.cancellation_status !== 'ACTIVE') continue;
+    const lrHit =
+      normNarration.length > 0 &&
+      normNarration.includes(bundle.trip.lr_number.toUpperCase());
+    const dateNear = daysBetween(row.transactionDate, bundle.trip.trip_date) <= 14;
+    const hintParts: string[] = [];
+    if (lrHit) hintParts.push('LR in narration');
+    if (dateNear) hintParts.push('date <=14d');
+    const hint = hintParts.length ? hintParts.join(', ') : undefined;
     if (row.direction === 'CREDIT') {
       const target = money(Number(bundle.financials.client_freight) * 0.8);
       const advanceRemaining = money(target - Number(bundle.financials.client_adv_recd));
@@ -56,6 +74,7 @@ function findCandidates(row: BankStatementRow, bundles: Awaited<ReturnType<typeo
           lrNumber: bundle.trip.lr_number,
           eventType: 'CLIENT_ADV_IN',
           exact: row.amount === advanceRemaining,
+          hint,
         });
       } else if (
         Number(bundle.financials.client_adv_recd) >= target &&
@@ -67,6 +86,7 @@ function findCandidates(row: BankStatementRow, bundles: Awaited<ReturnType<typeo
           lrNumber: bundle.trip.lr_number,
           eventType: 'CLIENT_BAL_IN',
           exact: row.amount === money(Number(bundle.financials.client_pending)),
+          hint,
         });
       }
     } else {
@@ -78,6 +98,7 @@ function findCandidates(row: BankStatementRow, bundles: Awaited<ReturnType<typeo
           lrNumber: bundle.trip.lr_number,
           eventType: 'TRUCK_ADV_OUT',
           exact: row.amount === advanceRemaining,
+          hint,
         });
       } else if (
         Number(bundle.financials.truck_adv_paid) >= target &&
@@ -89,11 +110,18 @@ function findCandidates(row: BankStatementRow, bundles: Awaited<ReturnType<typeo
           lrNumber: bundle.trip.lr_number,
           eventType: 'TRUCK_BAL_OUT',
           exact: row.amount === money(Number(bundle.financials.truck_pending)),
+          hint,
         });
       }
     }
   }
-  return candidates;
+  return candidates.sort((a, b) => {
+    const score = (c: Candidate) =>
+      (c.exact ? 4 : 0) +
+      (c.hint?.includes('LR in narration') ? 2 : 0) +
+      (c.hint?.includes('date <=14d') ? 1 : 0);
+    return score(b) - score(a);
+  });
 }
 
 async function requireAdmin() {
@@ -322,16 +350,42 @@ export async function PATCH(req: Request) {
           candidate.tripId === parsed.data.tripId &&
           candidate.eventType === parsed.data.eventType
       );
+      let resolvedTripId = selected?.tripId || parsed.data.tripId;
+      let resolvedEventType = selected?.eventType || parsed.data.eventType;
       if (!selected) {
-        return NextResponse.json({ error: 'Selected trip is not a candidate for this row.' }, { status: 400 });
+        if (candidates.length > 0) {
+          return NextResponse.json({ error: 'Selected trip is not a candidate for this row.' }, { status: 400 });
+        }
+        const bundles = await listTripBundles();
+        const manualBundle = bundles.find(
+          (b) =>
+            b.trip.id === parsed.data.tripId &&
+            (!b.trip.cancellation_status || b.trip.cancellation_status === 'ACTIVE')
+        );
+        if (!manualBundle) {
+          return NextResponse.json({ error: 'Active trip not found for manual mapping.' }, { status: 404 });
+        }
+        const isCredit = row.direction === 'CREDIT';
+        const allowedEvent =
+          isCredit
+            ? parsed.data.eventType === 'CLIENT_ADV_IN' || parsed.data.eventType === 'CLIENT_BAL_IN'
+            : parsed.data.eventType === 'TRUCK_ADV_OUT' || parsed.data.eventType === 'TRUCK_BAL_OUT';
+        if (!allowedEvent) {
+          return NextResponse.json(
+            { error: `Event type does not match bank row direction (${row.direction}).` },
+            { status: 400 }
+          );
+        }
+        resolvedTripId = manualBundle.trip.id;
+        resolvedEventType = parsed.data.eventType;
       }
       const { data: updatedRow, error } = await client
         .from('bank_reconciliation_rows')
         .update({
           status: 'MATCHED',
           match_type: 'MANUAL',
-          trip_id: selected.tripId,
-          event_type: selected.eventType,
+          trip_id: resolvedTripId,
+          event_type: resolvedEventType,
           review_note: parsed.data.note || 'Manually matched by administrator.',
         })
         .eq('id', row.id)
@@ -343,8 +397,8 @@ export async function PATCH(req: Request) {
       await recordOperationalAudit(req, session, {
         action: 'BANK_RECONCILIATION_MANUALLY_MATCHED',
         entityType: 'payment_event',
-        entityId: selected.tripId,
-        details: { rowId: row.id, eventType: selected.eventType },
+        entityId: resolvedTripId,
+        details: { rowId: row.id, eventType: resolvedEventType, zeroCandidateFallback: !selected },
       });
       return NextResponse.json({ success: true });
     }

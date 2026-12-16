@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth/session';
 import { safeEqualString } from '@/lib/auth/security';
+import { recordOperationalAudit } from '@/lib/audit/operations';
 import { hasPartnerIdentity, ownsVehicle } from '@/lib/auth/authorization';
 import { getTripBundle } from '@/lib/data/repository';
 import { readSandboxStorageFile, resolveSignedUrl, StorageBucket } from '@/lib/supabase/storage';
@@ -14,7 +15,10 @@ export async function GET(req: Request) {
 
   const pathParts = objectPath.split('/');
   if (
-    (bucket !== 'pod-photos' && bucket !== 'kyc-docs' && bucket !== 'trip-cost-evidence') ||
+    (bucket !== 'pod-photos' &&
+      bucket !== 'kyc-docs' &&
+      bucket !== 'trip-cost-evidence' &&
+      bucket !== 'halting-evidence') ||
     !objectPath ||
     objectPath.includes('\\') ||
     pathParts.some((part) => !part || part === '.' || part === '..')
@@ -48,6 +52,45 @@ export async function GET(req: Request) {
     if (session?.role !== 'admin') {
       return NextResponse.json({ error: 'Admin access required to view trip-cost evidence.' }, { status: 403 });
     }
+    await recordOperationalAudit(req, session, {
+      action: 'PRIVATE_EVIDENCE_VIEWED',
+      entityType: 'trip',
+      entityId: tripId || null,
+      details: { bucket },
+    });
+  } else if (bucket === 'halting-evidence') {
+    const tripId = pathParts[1];
+    if (
+      pathParts.length !== 4 ||
+      pathParts[0] !== 'trips' ||
+      !/^[0-9a-f-]{36}$/i.test(tripId || '') ||
+      pathParts[2] !== 'halting-evidence' ||
+      !/^[a-zA-Z0-9_-]+\.(pdf|jpg|png|webp)$/i.test(pathParts[3] || '')
+    ) {
+      return NextResponse.json({ error: 'Invalid halting evidence path.' }, { status: 400 });
+    }
+    if (!session || (session.role !== 'admin' && session.role !== 'partner')) {
+      return NextResponse.json({ error: 'Unauthorized to view halting evidence.' }, { status: 403 });
+    }
+    const bundle = await getTripBundle(
+      tripId,
+      session.role === 'partner'
+        ? { ownerPan: session.ownerPan, ownerPhone: session.ownerPhone || session.phone }
+        : undefined
+    );
+    if (!bundle) return NextResponse.json({ error: 'Trip not found.' }, { status: 404 });
+    if (
+      session.role === 'partner' &&
+      (!hasPartnerIdentity(session) || !ownsVehicle(session, bundle.vehicle))
+    ) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+    }
+    await recordOperationalAudit(req, session, {
+      action: 'PRIVATE_EVIDENCE_VIEWED',
+      entityType: 'trip',
+      entityId: tripId,
+      details: { bucket },
+    });
   } else {
     const tripId = pathParts[0] === 'trips' ? pathParts[1] : '';
     if (!tripId || pathParts.length < 3) {
@@ -92,7 +135,10 @@ export async function GET(req: Request) {
     }
   }
 
-  if (bucket === 'trip-cost-evidence' && isSupabaseAdminConfigured()) {
+  if (
+    (bucket === 'trip-cost-evidence' || bucket === 'halting-evidence') &&
+    isSupabaseAdminConfigured()
+  ) {
     const signedUrl = await resolveSignedUrl(`${bucket}:${objectPath}`);
     if (!signedUrl) return NextResponse.json({ error: 'Evidence file not found.' }, { status: 404 });
     return NextResponse.redirect(signedUrl, {

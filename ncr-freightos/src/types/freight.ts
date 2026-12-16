@@ -186,6 +186,8 @@ export interface Trip {
   pod_photo_url?: string | null;
   reported_at?: string | null;
   expected_delivery_at?: string | null;
+  eta_source?: 'MANUAL' | 'GPS_ESTIMATE' | null;
+  eta_updated_at?: string | null;
   unloaded_at?: string | null;
   departed_at?: string | null;
   pod_status: PodStatus;
@@ -274,6 +276,8 @@ export interface DriverTripView {
   kyc_passed_count: number;
   reported_at?: string | null;
   expected_delivery_at?: string | null;
+  eta_source?: 'MANUAL' | 'GPS_ESTIMATE' | null;
+  eta_updated_at?: string | null;
   unloaded_at?: string | null;
   firm_trade_name?: string;
   firm_gstin?: string;
@@ -320,6 +324,12 @@ export interface HaltingClaim {
   rate_per_day: number;
   amount: number;
   reason?: string | null;
+  evidence_ref?: string | null;
+  client_amount?: number | null;
+  truck_amount?: number | null;
+  review_note?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
   status: 'PENDING' | 'APPROVED' | 'REJECTED';
   created_at: string;
 }
@@ -349,6 +359,8 @@ export interface PublicTrackStatus {
   pod_status: PodStatus;
   reported_at?: string | null;
   expected_delivery_at?: string | null;
+  eta_source?: 'MANUAL' | 'GPS_ESTIMATE' | null;
+  eta_updated_at?: string | null;
   unloaded_at?: string | null;
 }
 
@@ -363,5 +375,9 @@ export interface PortalUser {
   client_id?: string | null;
   owner_pan?: string | null;
   owner_phone?: string | null;
+  is_active?: boolean;
+  disabled_at?: string | null;
+  disabled_reason?: string | null;
+  updated_at?: string | null;
   created_at: string;
 }

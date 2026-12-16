@@ -112,7 +112,7 @@ export function DispatchClient({
   const [payRail, setPayRail] = useState<PaymentRail>('MANUAL_NEFT_IMPS');
   const [payAmount, setPayAmount] = useState('');
   const [utrNo, setUtrNo] = useState('');
-  const [etaDelivery, setEtaDelivery] = useState('');
+  const [etaDeliveries, setEtaDeliveries] = useState<Record<string, string>>({});
 
   // KPI aggregations
   const totalBilling = bundles.reduce(
@@ -1055,15 +1055,30 @@ export function DispatchClient({
               <div className="mt-2 flex flex-col gap-2 sm:flex-row">
                 <input
                   type="datetime-local"
-                  value={etaDelivery}
-                  onChange={(e) => setEtaDelivery(e.target.value)}
+                  value={
+                    etaDeliveries[drawerBundle.trip.id] ??
+                    (drawerBundle.trip.expected_delivery_at
+                      ? new Date(drawerBundle.trip.expected_delivery_at).toISOString().slice(0, 16)
+                      : '')
+                  }
+                  onChange={(e) =>
+                    setEtaDeliveries((prev) => ({
+                      ...prev,
+                      [drawerBundle.trip.id]: e.target.value,
+                    }))
+                  }
                   className="min-h-11 flex-1 rounded-lg border border-stone-300 px-3 py-2"
                   aria-label="Expected delivery time"
                 />
                 <button
                   type="button"
                   onClick={async () => {
-                    if (!etaDelivery) {
+                    const value =
+                      etaDeliveries[drawerBundle.trip.id] ??
+                      (drawerBundle.trip.expected_delivery_at
+                        ? new Date(drawerBundle.trip.expected_delivery_at).toISOString().slice(0, 16)
+                        : '');
+                    if (!value) {
                       pushToast('Set an expected delivery time first', 'error');
                       return;
                     }
@@ -1072,7 +1087,7 @@ export function DispatchClient({
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
                         action: 'update_eta',
-                        expectedDeliveryAt: new Date(etaDelivery).toISOString(),
+                        expectedDeliveryAt: new Date(value).toISOString(),
                       }),
                     });
                     if (!res.ok) {
@@ -1086,11 +1101,13 @@ export function DispatchClient({
                 >
                   Save ETA
                 </button>
-                {etaDelivery && (
+                {(etaDeliveries[drawerBundle.trip.id] || drawerBundle.trip.expected_delivery_at) && (
                   <a
                     href={formatWhatsAppUrl(
                       drawerBundle.client.dispatch_whatsapp,
-                      `LR ${drawerBundle.trip.lr_number}: expected delivery updated to ${new Date(etaDelivery).toLocaleString('en-IN')}. Route: ${drawerBundle.trip.origin_hub} to ${drawerBundle.trip.destination_hub}.`
+                      `LR ${drawerBundle.trip.lr_number}: expected delivery updated to ${new Date(
+                        etaDeliveries[drawerBundle.trip.id] || drawerBundle.trip.expected_delivery_at!
+                      ).toLocaleString('en-IN')}. Route: ${drawerBundle.trip.origin_hub} to ${drawerBundle.trip.destination_hub}.`
                     )}
                     target="_blank"
                     rel="noreferrer"
@@ -1100,6 +1117,14 @@ export function DispatchClient({
                   </a>
                 )}
               </div>
+              {drawerBundle.trip.expected_delivery_at && (
+                <p className="mt-2 font-mono text-[11px] text-stone-500">
+                  Source: {drawerBundle.trip.eta_source === 'GPS_ESTIMATE' ? 'GPS Estimate' : 'Manual Dispatch ETA'}
+                  {drawerBundle.trip.eta_updated_at
+                    ? ` · Updated ${new Date(drawerBundle.trip.eta_updated_at).toLocaleString('en-IN')}`
+                    : ''}
+                </p>
+              )}
             </div>
 
             {/* 80/20 Financials Summary */}

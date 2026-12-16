@@ -1,8 +1,13 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { enforceApiRateLimit } from '@/lib/api/rateLimit';
-import { recordOperationalAudit } from '@/lib/audit/operations';
+import {
+  getAuditRequestId,
+  hashAuditIdentifier,
+  recordOperationalAudit,
+} from '@/lib/audit/operations';
 import { getServerSession } from '@/lib/auth/session';
+import { enqueueTripLifecycleNotice } from '@/lib/notifications/delivery';
 import {
   listClientAccountChangeRequests,
   resolveClientAccountChangeRequest,
@@ -52,11 +57,18 @@ export async function PATCH(req: Request) {
     if (!parsed.success) {
       return NextResponse.json({ error: 'Invalid account change decision.' }, { status: 400 });
     }
+    const existingPending = (await listClientAccountChangeRequests()).find(
+      (item) => item.id === parsed.data.id
+    );
     const request = await resolveClientAccountChangeRequest({
       request_id: parsed.data.id,
       reviewer_id: session.uid,
       approved: parsed.data.decision === 'APPROVED',
       review_note: parsed.data.note || '',
+      correlation_id: getAuditRequestId(req),
+      tenant_id_hash: existingPending
+        ? hashAuditIdentifier(existingPending.client_id)
+        : undefined,
     });
     if (!isSupabaseAdminConfigured()) {
       await recordOperationalAudit(req, session, {
@@ -74,6 +86,15 @@ export async function PATCH(req: Request) {
           requestType: request.request_type,
           decision: parsed.data.decision,
         },
+      });
+    }
+    if (request.trip_id) {
+      await enqueueTripLifecycleNotice({
+        tripId: request.trip_id,
+        clientId: request.client_id,
+        eventType: 'CLIENT_CHANGE',
+        message: `Your invoice correction request was ${parsed.data.decision.toLowerCase()}.`,
+        idempotencyKey: `client-change-dec:${request.id}:${parsed.data.decision}`,
       });
     }
     return NextResponse.json({ request });

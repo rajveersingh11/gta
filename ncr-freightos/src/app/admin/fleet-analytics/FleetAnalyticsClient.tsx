@@ -32,6 +32,8 @@ interface CostRecord {
   amount: number;
   description: string;
   evidence_ref: string | null;
+  status?: 'PENDING' | 'APPROVED' | 'REJECTED' | 'VOID';
+  review_note?: string | null;
   created_at: string;
 }
 
@@ -45,6 +47,8 @@ interface DowntimeRecord {
 }
 
 interface AnalyticsPayload {
+  truncationWarning?: boolean;
+  costByCategory?: Record<string, number>;
   vehicles: VehicleMetric[];
   vehicleOptions: VehicleOption[];
   tripOptions: TripOption[];
@@ -187,7 +191,31 @@ export function FleetAnalyticsClient() {
     }
   }
 
-  const costTotal = payload.costs.reduce((sum, item) => sum + Number(item.amount), 0);
+  async function reviewCost(
+    id: string,
+    action: 'approveCost' | 'rejectCost' | 'voidCost'
+  ) {
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/admin/fleet-analytics', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action, id }),
+      });
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(result.error || 'Unable to update cost status.');
+      await loadAnalytics();
+    } catch (reviewError) {
+      setError(reviewError instanceof Error ? reviewError.message : 'Unable to update cost status.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const costTotal = payload.costs
+    .filter((item) => item.status !== 'REJECTED' && item.status !== 'VOID')
+    .reduce((sum, item) => sum + Number(item.amount), 0);
 
   return (
     <section className="space-y-5">
@@ -228,6 +256,11 @@ export function FleetAnalyticsClient() {
 
       {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
       {notice && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
+      {payload.truncationWarning && (
+        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
+          One or more datasets reached the query cap. Narrow the reporting window for complete totals.
+        </p>
+      )}
 
       <div className="overflow-x-auto rounded-xl border border-stone-200 bg-white">
         <table className="w-full min-w-[800px] text-left text-xs">
@@ -351,16 +384,26 @@ export function FleetAnalyticsClient() {
       <section className="space-y-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="font-bold text-[#24211f]">Trip costs · {days} days</h2>
-          <p className="text-sm font-bold">Recorded total: ₹{costTotal.toLocaleString('en-IN')}</p>
+          <p className="text-sm font-bold">Active/Approved total: ₹{costTotal.toLocaleString('en-IN')}</p>
         </div>
+        {payload.costByCategory && Object.keys(payload.costByCategory).length > 0 && (
+          <div className="flex flex-wrap gap-2 text-xs">
+            {Object.entries(payload.costByCategory).map(([cat, total]) => (
+              <span key={cat} className="rounded-lg border border-stone-200 bg-white px-2.5 py-1 font-mono font-semibold">
+                {cat}: ₹{Number(total).toLocaleString('en-IN')}
+              </span>
+            ))}
+          </div>
+        )}
         <div className="overflow-x-auto rounded-xl border border-stone-200 bg-white">
-          <table className="w-full min-w-[700px] text-left text-xs">
+          <table className="w-full min-w-[820px] text-left text-xs">
             <thead className="bg-stone-50 text-[10px] uppercase text-stone-500">
-              <tr><th className="p-3">Date</th><th className="p-3">Trip</th><th className="p-3">Category</th><th className="p-3">Description</th><th className="p-3">Amount</th><th className="p-3">Evidence ref</th></tr>
+              <tr><th className="p-3">Date</th><th className="p-3">Trip</th><th className="p-3">Category</th><th className="p-3">Description</th><th className="p-3">Amount</th><th className="p-3">Status</th><th className="p-3">Evidence</th><th className="p-3">Actions</th></tr>
             </thead>
             <tbody>
               {payload.costs.map((cost) => {
                 const evidencePath = getCostEvidencePath(cost.evidence_ref);
+                const status = cost.status || 'PENDING';
                 return (
                   <tr key={cost.id} className="border-t border-stone-100">
                     <td className="p-3">{new Date(cost.created_at).toLocaleDateString()}</td>
@@ -368,6 +411,7 @@ export function FleetAnalyticsClient() {
                     <td className="p-3">{cost.category}</td>
                     <td className="p-3">{cost.description}</td>
                     <td className="p-3">₹{Number(cost.amount).toLocaleString('en-IN')}</td>
+                    <td className="p-3 font-mono font-bold">{status}</td>
                     <td className="p-3">
                       {evidencePath ? (
                         <a
@@ -380,11 +424,45 @@ export function FleetAnalyticsClient() {
                         </a>
                       ) : '—'}
                     </td>
+                    <td className="p-3">
+                      <div className="flex flex-wrap gap-1.5">
+                        {status === 'PENDING' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void reviewCost(cost.id, 'approveCost')}
+                              className="rounded bg-emerald-700 px-2 py-1 text-[10px] font-bold text-white disabled:opacity-50"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void reviewCost(cost.id, 'rejectCost')}
+                              className="rounded border border-stone-300 px-2 py-1 text-[10px] font-bold disabled:opacity-50"
+                            >
+                              Reject
+                            </button>
+                          </>
+                        )}
+                        {(status === 'PENDING' || status === 'APPROVED') && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void reviewCost(cost.id, 'voidCost')}
+                            className="rounded border border-rose-300 px-2 py-1 text-[10px] font-bold text-rose-700 disabled:opacity-50"
+                          >
+                            Void
+                          </button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 );
               })}
               {!loading && payload.costs.length === 0 && (
-                <tr><td colSpan={6} className="p-6 text-center text-stone-500">No cost records for this period.</td></tr>
+                <tr><td colSpan={8} className="p-6 text-center text-stone-500">No cost records for this period.</td></tr>
               )}
             </tbody>
           </table>

@@ -173,7 +173,7 @@ export function ClientInvoiceHistory({ invoices }: { invoices: InvoiceHistoryRow
                                 <span className="font-mono">{formatINR(payment.amount)}</span>
                               </div>
                               <div className="mt-1 text-stone-500">
-                                {new Date(payment.date).toLocaleString()} · {payment.rail}
+                                {new Date(payment.date).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} · {payment.rail}
                               </div>
                             </div>
                           ))}

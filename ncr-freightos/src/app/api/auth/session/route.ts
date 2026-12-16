@@ -63,6 +63,18 @@ export async function POST(req: Request) {
       );
 
       if (portalUser) {
+        if (portalUser.is_active === false) {
+          await recordAuthEvent(
+            req,
+            'SESSION_CREATE',
+            'FAILURE',
+            verified.email || verified.phone_number || 'firebase-user'
+          );
+          return NextResponse.json(
+            { error: 'This account has been deactivated. Contact Admin Dispatch.' },
+            { status: 403 }
+          );
+        }
         session = {
           role: portalUser.role,
           uid: verified.uid,

@@ -22,6 +22,7 @@ import {
   PackagePlus,
   PackageSearch,
   Truck,
+  Users,
 } from 'lucide-react';
 
 const ICON_MAP = {
@@ -37,6 +38,7 @@ const ICON_MAP = {
   reconciliation: FileSpreadsheet,
   fleetAnalytics: BarChart3,
   accountChanges: UserRoundCog,
+  users: Users,
   book: PackagePlus,
   shipments: Truck,
   vault: FileCheck2,

@@ -34,6 +34,7 @@ export default async function AdminLayout({
     { href: '/admin/reconciliation', label: 'UTR Reconciliation', icon: 'reconciliation' },
     { href: '/admin/fleet-analytics', label: 'Fleet Analytics & Costs', icon: 'fleetAnalytics' },
     { href: '/admin/account-changes', label: 'Client Account Approvals', icon: 'accountChanges' },
+    { href: '/admin/users', label: 'Users & Access', icon: 'users' },
   ];
 
   return (

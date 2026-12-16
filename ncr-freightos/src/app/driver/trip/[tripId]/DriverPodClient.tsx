@@ -489,6 +489,12 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
                   {lang === 'hi' ? 'Delivery Point (Drop)' : 'Drop Consignee'}
                 </div>
                 <div className="font-bold text-white">{trip.destination_hub}</div>
+                {trip.expected_delivery_at && (
+                  <div className="mt-0.5 font-mono text-[11px] text-[#f4d06f]">
+                    ETA: {new Date(trip.expected_delivery_at).toLocaleString('en-IN')} (
+                    {trip.eta_source === 'GPS_ESTIMATE' ? 'GPS Estimate' : 'Manual ETA'})
+                  </div>
+                )}
                 {trip.consignee_name && (
                   <div className="text-xs text-stone-300">{trip.consignee_name}</div>
                 )}

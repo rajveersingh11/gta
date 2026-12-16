@@ -26,24 +26,76 @@ async function launchBrowser() {
 
 async function run() {
   const browser = await launchBrowser();
+  const pageErrors = [];
   try {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
-    const page = await context.newPage();
+    // 1. Mobile unauthenticated public, tracking & redirect checks
+    const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const mobilePage = await mobileCtx.newPage();
+    mobilePage.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
-    await assert.doesNotReject(() => page.getByRole('heading', { level: 1 }).waitFor());
+    await mobilePage.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
+    await assert.doesNotReject(() => mobilePage.getByRole('heading', { level: 1 }).waitFor());
 
-    await page.goto(`${BASE_URL}/track`, { waitUntil: 'networkidle' });
-    await page.getByPlaceholder(/GTA\/26-27/i).fill('GTA/26-27/0001');
-    await page.getByRole('button', { name: /Track Consignment/i }).click();
-    await page.getByText('GTA/26-27/0001').waitFor({ state: 'visible' });
+    await mobilePage.goto(`${BASE_URL}/track`, { waitUntil: 'networkidle' });
+    await mobilePage.getByPlaceholder(/GTA\/26-27/i).fill('GTA/26-27/0001');
+    await mobilePage.getByRole('button', { name: /Track Consignment/i }).click();
+    await mobilePage.getByText('GTA/26-27/0001').waitFor({ state: 'visible' });
 
-    await page.goto(`${BASE_URL}/admin/dispatch`, { waitUntil: 'networkidle' });
-    await page.getByRole('heading', { name: 'Portal Login' }).waitFor({ state: 'visible' });
+    await mobilePage.goto(`${BASE_URL}/admin/dispatch`, { waitUntil: 'networkidle' });
+    await mobilePage.getByRole('heading', { name: 'Portal Login' }).waitFor({ state: 'visible' });
 
-    const unauthorized = await context.request.get(`${BASE_URL}/api/trips`);
+    const unauthorized = await mobileCtx.request.get(`${BASE_URL}/api/trips`);
     assert.equal(unauthorized.status(), 401);
 
+    // Driver POD mobile link rendering
+    await mobilePage.goto(
+      `${BASE_URL}/driver/trip/33333333-3333-4333-8333-333333333302?token=drv-token-0002`,
+      { waitUntil: 'networkidle' }
+    );
+    await mobilePage.getByText('GTA/26-27/0002').first().waitFor({ state: 'visible' });
+    await mobileCtx.close();
+
+    // 2. Desktop Client login, booking/invoices & admin boundary check
+    const clientCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const clientPage = await clientCtx.newPage();
+    clientPage.on('pageerror', (err) => pageErrors.push(err.message));
+    const clientLogin = await clientCtx.request.post(`${BASE_URL}/api/auth/login`, {
+      headers: { Origin: BASE_URL },
+      data: {
+        email: 'client@apexauto.in',
+        password: 'Client@123',
+        portalRole: 'client',
+      },
+    });
+    assert.equal(clientLogin.status(), 200, 'Client login failed in browser smoke');
+    await clientPage.goto(`${BASE_URL}/client/book`, { waitUntil: 'networkidle' });
+    await clientPage.getByRole('heading', { level: 1 }).waitFor({ state: 'visible' });
+    await clientPage.goto(`${BASE_URL}/client/invoices`, { waitUntil: 'networkidle' });
+    await clientPage.getByRole('heading', { level: 1 }).waitFor({ state: 'visible' });
+    await clientPage.goto(`${BASE_URL}/admin/dispatch`, { waitUntil: 'networkidle' });
+    await clientPage.getByRole('heading', { name: 'Portal Login' }).waitFor({ state: 'visible' });
+    await clientCtx.close();
+
+    // 3. Desktop Admin login, dispatch, users, audit & notifications smoke
+    const adminCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const adminPage = await adminCtx.newPage();
+    adminPage.on('pageerror', (err) => pageErrors.push(err.message));
+    const adminLogin = await adminCtx.request.post(`${BASE_URL}/api/auth/login`, {
+      headers: { Origin: BASE_URL },
+      data: {
+        email: 'admin@ncrfreightos.in',
+        password: 'Admin@123',
+        portalRole: 'admin',
+      },
+    });
+    assert.equal(adminLogin.status(), 200, 'Admin login failed in browser smoke');
+    for (const route of ['/admin/dispatch', '/admin/users', '/admin/audit', '/admin/notifications']) {
+      await adminPage.goto(`${BASE_URL}${route}`, { waitUntil: 'networkidle' });
+      await adminPage.getByRole('heading', { level: 1 }).waitFor({ state: 'visible' });
+    }
+    await adminCtx.close();
+
+    assert.equal(pageErrors.length, 0, `Uncaught page errors: ${pageErrors.join('; ')}`);
     console.log('NCR FreightOS browser smoke checks passed.');
   } finally {
     await browser.close();

@@ -273,6 +273,8 @@ export async function resolveClientAccountChangeRequest(input: {
   reviewer_id: string;
   approved: boolean;
   review_note: string;
+  correlation_id?: string;
+  tenant_id_hash?: string;
 }): Promise<ClientAccountChangeRequest> {
   if (!isSupabaseAdminConfigured()) {
     const db = readSandboxDb();
@@ -318,6 +320,8 @@ export async function resolveClientAccountChangeRequest(input: {
       p_reviewer_id: input.reviewer_id,
       p_approved: input.approved,
       p_review_note: input.review_note,
+      p_correlation_id: input.correlation_id || null,
+      p_tenant_id_hash: input.tenant_id_hash || null,
     }
   );
   if (error) throw new Error(error.message);
@@ -696,6 +700,9 @@ export async function getDriverTripView(
     kyc_complete: trip.kyc_complete,
     kyc_passed_count,
     reported_at: trip.reported_at,
+    expected_delivery_at: trip.expected_delivery_at,
+    eta_source: trip.eta_source || null,
+    eta_updated_at: trip.eta_updated_at || null,
     unloaded_at: trip.unloaded_at,
     firm_trade_name: firm.trade_name,
     firm_gstin: firm.gstin,
@@ -881,6 +888,8 @@ export async function updateTripKycAndMeta(
     driver_dl_no?: string;
     reported_at?: string;
     expected_delivery_at?: string;
+    eta_source?: 'MANUAL' | 'GPS_ESTIMATE';
+    eta_updated_at?: string;
     departed_at?: string;
     unloaded_at?: string;
   }
@@ -902,6 +911,22 @@ export async function updateTripKycAndMeta(
       ? 'Gate KYC'
       : existing.trip.pod_status);
 
+  const nowIso = new Date().toISOString();
+  const nextDepartedAt =
+    patch.departed_at ??
+    (nextStatus === 'In Transit' && !existing.trip.departed_at
+      ? nowIso
+      : existing.trip.departed_at);
+  const etaChanged =
+    patch.expected_delivery_at !== undefined &&
+    patch.expected_delivery_at !== existing.trip.expected_delivery_at;
+  const nextEtaSource = etaChanged
+    ? patch.eta_source || 'MANUAL'
+    : patch.eta_source ?? existing.trip.eta_source;
+  const nextEtaUpdatedAt = etaChanged
+    ? patch.eta_updated_at || nowIso
+    : patch.eta_updated_at ?? existing.trip.eta_updated_at;
+
   if (!isSupabaseAdminConfigured()) {
     const db = readSandboxDb();
     const idx = db.trips.findIndex((t) => t.id === tripId);
@@ -918,7 +943,9 @@ export async function updateTripKycAndMeta(
       reported_at: patch.reported_at ?? db.trips[idx].reported_at,
       expected_delivery_at:
         patch.expected_delivery_at ?? db.trips[idx].expected_delivery_at,
-      departed_at: patch.departed_at ?? db.trips[idx].departed_at,
+      eta_source: nextEtaSource,
+      eta_updated_at: nextEtaUpdatedAt,
+      departed_at: nextDepartedAt,
       unloaded_at: patch.unloaded_at ?? db.trips[idx].unloaded_at,
       pod_status: nextStatus,
     };
@@ -941,7 +968,9 @@ export async function updateTripKycAndMeta(
       reported_at: patch.reported_at ?? existing.trip.reported_at,
       expected_delivery_at:
         patch.expected_delivery_at ?? existing.trip.expected_delivery_at,
-      departed_at: patch.departed_at ?? existing.trip.departed_at,
+      eta_source: nextEtaSource,
+      eta_updated_at: nextEtaUpdatedAt,
+      departed_at: nextDepartedAt,
       unloaded_at: patch.unloaded_at ?? existing.trip.unloaded_at,
       pod_status: nextStatus,
     })
@@ -1180,6 +1209,7 @@ export async function createPortalUser(
     const record: PortalUser = {
       ...input,
       email: normalizedEmail,
+      is_active: input.is_active ?? true,
       id: crypto.randomUUID(),
       created_at: new Date().toISOString(),
     };
@@ -1191,11 +1221,93 @@ export async function createPortalUser(
   const sb = createSupabaseAdminClient();
   const { data, error } = await sb
     .from('portal_users')
-    .insert({ ...input, email: normalizedEmail })
+    .insert({ ...input, email: normalizedEmail, is_active: input.is_active ?? true })
     .select('*')
     .single();
   if (error) throw new Error(error.message);
   return data as PortalUser;
+}
+
+export async function listPortalUsers(): Promise<Omit<PortalUser, 'password_hash'>[]> {
+  const stripHash = (user: PortalUser): Omit<PortalUser, 'password_hash'> => {
+    const { password_hash: _ignored, ...rest } = user;
+    void _ignored;
+    return { ...rest, is_active: rest.is_active ?? true };
+  };
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb().portal_users.map(stripHash);
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('portal_users')
+    .select(
+      'id, email, phone, firebase_uid, role, display_name, client_id, owner_pan, owner_phone, is_active, disabled_at, disabled_reason, updated_at, created_at'
+    )
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data || []) as Omit<PortalUser, 'password_hash'>[];
+}
+
+export async function findPortalUserById(userId: string): Promise<PortalUser | null> {
+  if (!isSupabaseAdminConfigured()) {
+    const found = readSandboxDb().portal_users.find((u) => u.id === userId);
+    return found ? { ...found, is_active: found.is_active ?? true } : null;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('portal_users')
+    .select('*')
+    .eq('id', userId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return (data as PortalUser) || null;
+}
+
+export async function updatePortalUserAccess(
+  userId: string,
+  patch: {
+    isActive?: boolean;
+    role?: Exclude<'admin' | 'client' | 'partner', never>;
+    reason?: string;
+  }
+): Promise<Omit<PortalUser, 'password_hash'>> {
+  const nowIso = new Date().toISOString();
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.portal_users.findIndex((u) => u.id === userId);
+    if (idx === -1) throw new Error('User not found.');
+    const current = db.portal_users[idx];
+    const nextActive = patch.isActive ?? (current.is_active ?? true);
+    const updated: PortalUser = {
+      ...current,
+      role: patch.role ?? current.role,
+      is_active: nextActive,
+      disabled_at: nextActive ? null : current.disabled_at || nowIso,
+      disabled_reason: nextActive ? null : patch.reason?.trim() || current.disabled_reason || 'Deactivated by admin',
+      updated_at: nowIso,
+    };
+    db.portal_users[idx] = updated;
+    writeSandboxDb(db);
+    const { password_hash: _ignored, ...rest } = updated;
+    void _ignored;
+    return rest;
+  }
+  const updates: Record<string, unknown> = { updated_at: nowIso };
+  if (patch.role !== undefined) updates.role = patch.role;
+  if (patch.isActive !== undefined) {
+    updates.is_active = patch.isActive;
+    updates.disabled_at = patch.isActive ? null : nowIso;
+    updates.disabled_reason = patch.isActive ? null : patch.reason?.trim() || 'Deactivated by admin';
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('portal_users')
+    .update(updates)
+    .eq('id', userId)
+    .select(
+      'id, email, phone, firebase_uid, role, display_name, client_id, owner_pan, owner_phone, is_active, disabled_at, disabled_reason, updated_at, created_at'
+    )
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) throw new Error('User not found.');
+  return data as Omit<PortalUser, 'password_hash'>;
 }
 
 export async function listDrivers(ownerPan?: string): Promise<PartnerDriver[]> {
@@ -1319,6 +1431,7 @@ export async function createHaltingClaim(input: {
   days: number;
   rate_per_day: number;
   reason?: string;
+  evidence_ref?: string | null;
 }): Promise<HaltingClaim> {
   const amount = Math.round(Number(input.days) * Number(input.rate_per_day));
   if (!isSupabaseAdminConfigured()) {
@@ -1332,6 +1445,7 @@ export async function createHaltingClaim(input: {
       rate_per_day: Number(input.rate_per_day),
       amount,
       reason: input.reason || null,
+      evidence_ref: input.evidence_ref || null,
       status: 'PENDING',
       created_at: new Date().toISOString(),
     };
@@ -1350,6 +1464,7 @@ export async function createHaltingClaim(input: {
       rate_per_day: Number(input.rate_per_day),
       amount,
       reason: input.reason || null,
+      evidence_ref: input.evidence_ref || null,
       status: 'PENDING',
     })
     .select('*')
@@ -1360,8 +1475,15 @@ export async function createHaltingClaim(input: {
 
 export async function reviewHaltingClaim(
   claimId: string,
-  decision: 'APPROVED' | 'REJECTED'
+  decision: 'APPROVED' | 'REJECTED',
+  options?: {
+    clientAmount?: number;
+    truckAmount?: number;
+    reviewNote?: string;
+    reviewedBy?: string;
+  }
 ): Promise<HaltingClaim> {
+  const nowIso = new Date().toISOString();
   if (!isSupabaseAdminConfigured()) {
     const db = readSandboxDb();
     const idx = db.halting_claims.findIndex((c) => c.id === claimId);
@@ -1370,10 +1492,22 @@ export async function reviewHaltingClaim(
     if (claim.status !== 'PENDING') {
       throw new Error(`Claim already ${claim.status}`);
     }
-    db.halting_claims[idx] = { ...claim, status: decision };
+    const clientAmount =
+      decision === 'APPROVED' ? Math.max(0, Number(options?.clientAmount ?? claim.amount)) : 0;
+    const truckAmount =
+      decision === 'APPROVED' ? Math.max(0, Number(options?.truckAmount ?? claim.amount)) : 0;
+    db.halting_claims[idx] = {
+      ...claim,
+      status: decision,
+      client_amount: decision === 'APPROVED' ? clientAmount : null,
+      truck_amount: decision === 'APPROVED' ? truckAmount : null,
+      review_note: options?.reviewNote?.trim() || null,
+      reviewed_by: options?.reviewedBy || null,
+      reviewed_at: nowIso,
+    };
     writeSandboxDb(db);
-    if (decision === 'APPROVED') {
-      await addHaltingCharges(claim.trip_id, claim.amount, claim.amount);
+    if (decision === 'APPROVED' && (clientAmount > 0 || truckAmount > 0)) {
+      await addHaltingCharges(claim.trip_id, clientAmount, truckAmount);
     }
     return db.halting_claims[idx];
   }
@@ -1388,15 +1522,29 @@ export async function reviewHaltingClaim(
   const claim = existing as HaltingClaim;
   if (claim.status !== 'PENDING') throw new Error(`Claim already ${claim.status}`);
 
+  const clientAmount =
+    decision === 'APPROVED' ? Math.max(0, Number(options?.clientAmount ?? claim.amount)) : 0;
+  const truckAmount =
+    decision === 'APPROVED' ? Math.max(0, Number(options?.truckAmount ?? claim.amount)) : 0;
+
   const { data, error } = await sb
     .from('halting_claims')
-    .update({ status: decision })
+    .update({
+      status: decision,
+      client_amount: decision === 'APPROVED' ? clientAmount : null,
+      truck_amount: decision === 'APPROVED' ? truckAmount : null,
+      review_note: options?.reviewNote?.trim() || null,
+      reviewed_by: options?.reviewedBy || null,
+      reviewed_at: nowIso,
+    })
     .eq('id', claimId)
+    .eq('status', 'PENDING')
     .select('*')
-    .single();
+    .maybeSingle();
   if (error) throw new Error(error.message);
-  if (decision === 'APPROVED') {
-    await addHaltingCharges(claim.trip_id, claim.amount, claim.amount);
+  if (!data) throw new Error('Claim was already reviewed by another administrator.');
+  if (decision === 'APPROVED' && (clientAmount > 0 || truckAmount > 0)) {
+    await addHaltingCharges(claim.trip_id, clientAmount, truckAmount);
   }
   return data as HaltingClaim;
 }
@@ -1483,6 +1631,8 @@ export async function lookupPublicTripStatus(
     pod_status: b.trip.pod_status,
     reported_at: b.trip.reported_at,
     expected_delivery_at: b.trip.expected_delivery_at,
+    eta_source: b.trip.eta_source || null,
+    eta_updated_at: b.trip.eta_updated_at || null,
     unloaded_at: b.trip.unloaded_at,
   };
 }

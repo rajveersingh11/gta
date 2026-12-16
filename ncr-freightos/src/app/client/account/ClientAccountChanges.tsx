@@ -271,7 +271,11 @@ export function ClientAccountChanges({
             </div>
             <p className="mt-2 text-sm text-stone-700">{request.reason}</p>
             {request.request_type === 'INVOICE_UPDATE' && (
-              <p className="mt-1 font-mono text-xs text-stone-500">Shipment ID: {request.trip_id}</p>
+              <p className="mt-1 font-mono text-xs text-stone-500">
+                LR:{' '}
+                {bundles.find((b) => b.trip.id === request.trip_id)?.trip.lr_number ||
+                  request.trip_id}
+              </p>
             )}
             <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
               {Object.entries(request.requested_changes).map(([field, value]) => (

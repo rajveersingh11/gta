@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getServerSession } from '@/lib/auth/session';
+import { enqueueTripLifecycleNotice } from '@/lib/notifications/delivery';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/server';
 
 const decisionSchema = z.object({
@@ -78,6 +79,20 @@ export async function PATCH(req: Request) {
         financialReviewRequired: cancellation.financial_review_required,
       },
     });
+    const { data: tripRow } = await createSupabaseAdminClient()
+      .from('trips')
+      .select('client_id, lr_number')
+      .eq('id', cancellation.trip_id)
+      .maybeSingle();
+    if (tripRow?.client_id) {
+      await enqueueTripLifecycleNotice({
+        tripId: cancellation.trip_id,
+        clientId: tripRow.client_id,
+        eventType: 'TRIP_CANCELLATION',
+        message: `Cancellation request for shipment ${tripRow.lr_number} was ${decision.toLowerCase()}. Refunds, if applicable, are handled via manual review.`,
+        idempotencyKey: `cancel-dec:${id}:${decision}`,
+      });
+    }
     return NextResponse.json({ cancellation });
   } catch (error) {
     return NextResponse.json(
