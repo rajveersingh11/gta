@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth/session';
+import { safeEqualString } from '@/lib/auth/security';
 import { hasPartnerIdentity, ownsVehicle } from '@/lib/auth/authorization';
 import { getTripBundle } from '@/lib/data/repository';
 import { readSandboxStorageFile, resolveSignedUrl, StorageBucket } from '@/lib/supabase/storage';
@@ -73,7 +74,9 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: 'Trip not found.' }, { status: 404 });
     }
     const tokenMatches = Boolean(
-      driverToken && driverToken === bundle.trip.driver_token
+      driverToken &&
+        bundle.trip.driver_token &&
+        safeEqualString(driverToken, bundle.trip.driver_token)
     );
     const authorized =
       session?.role === 'admin' ||

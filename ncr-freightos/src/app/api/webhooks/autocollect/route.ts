@@ -1,9 +1,20 @@
 import { NextResponse } from 'next/server';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
+import { recordOperationalAudit } from '@/lib/audit/operations';
 import { verifyCashfreeWebhookSignature } from '@/lib/cashfree/payouts';
 import { listClients, listTripBundles, recordPaymentEvent } from '@/lib/data/repository';
 
 export async function POST(req: Request) {
   try {
+    const limited = await enforceApiRateLimit(
+      req,
+      'webhook-autocollect',
+      'cashfree-va',
+      120,
+      60
+    );
+    if (limited) return limited;
+
     const rawBody = await req.text();
     const signature = req.headers.get('x-webhook-signature');
     const timestamp = req.headers.get('x-webhook-timestamp');
@@ -34,8 +45,10 @@ export async function POST(req: Request) {
     };
 
     const amount = Number(payload.amount || 0);
-    const utr = String(payload.utr || payload.referenceId || '').trim();
-    if (!amount || amount <= 0 || !utr) {
+    const utr = String(payload.utr || payload.referenceId || '')
+      .trim()
+      .toUpperCase();
+    if (!Number.isFinite(amount) || amount <= 0 || !utr) {
       return NextResponse.json(
         { error: 'Invalid amount or UTR in webhook payload' },
         { status: 400 }
@@ -43,16 +56,21 @@ export async function POST(req: Request) {
     }
 
     const bundles = await listTripBundles();
-    // Prevent duplicate credit for the same UTR
+    // Prevent duplicate credit for the same normalized UTR
     const duplicate = bundles.some((b) =>
-      b.payment_events.some((e) => e.utr_number === utr)
+      b.payment_events.some(
+        (e) => e.utr_number && e.utr_number.trim().toUpperCase() === utr
+      )
     );
     if (duplicate) {
       return NextResponse.json({ ok: true, idempotent: true });
     }
 
+    const isActiveTrip = (b: (typeof bundles)[number]) =>
+      !b.trip.cancellation_status || b.trip.cancellation_status === 'ACTIVE';
+
     let targetBundle = payload.tripId
-      ? bundles.find((b) => b.trip.id === payload.tripId)
+      ? bundles.find((b) => b.trip.id === payload.tripId && isActiveTrip(b))
       : undefined;
 
     if (!targetBundle && payload.vAccountNumber) {
@@ -62,22 +80,26 @@ export async function POST(req: Request) {
       );
       if (client) {
         targetBundle = bundles.find(
-          (b) => b.client.id === client.id && b.financials.client_pending > 0
+          (b) =>
+            isActiveTrip(b) &&
+            b.client.id === client.id &&
+            b.financials.client_pending > 0
         );
       }
     }
 
     if (!targetBundle) {
       return NextResponse.json(
-        { error: 'No matching open trip found for Virtual Account' },
+        { error: 'No matching active open trip found for Virtual Account' },
         { status: 404 }
       );
     }
 
-    const isAdvance = targetBundle.financials.client_adv_recd === 0;
+    const eventType =
+      targetBundle.financials.client_adv_recd === 0 ? 'CLIENT_ADV_IN' : 'CLIENT_BAL_IN';
     const updated = await recordPaymentEvent({
       tripId: targetBundle.trip.id,
-      eventType: isAdvance ? 'CLIENT_ADV_IN' : 'CLIENT_BAL_IN',
+      eventType,
       rail: 'CASHFREE_VA',
       amount,
       utrNumber: utr,
@@ -85,11 +107,26 @@ export async function POST(req: Request) {
       rawPayload: payload as Record<string, unknown>,
     });
 
+    await recordOperationalAudit(
+      req,
+      { role: 'admin', uid: 'system:cashfree-webhook', isDemo: false },
+      {
+        action: 'WEBHOOK_AUTOCOLLECT_RECORDED',
+        entityType: 'trip',
+        entityId: updated.trip.id,
+        details: {
+          eventType,
+          rail: 'CASHFREE_VA',
+          amount,
+        },
+      }
+    );
+
     return NextResponse.json({
       ok: true,
       tripId: updated.trip.id,
       lrNumber: updated.trip.lr_number,
-      eventType: isAdvance ? 'CLIENT_ADV_IN' : 'CLIENT_BAL_IN',
+      eventType,
       amount,
     });
   } catch (err) {

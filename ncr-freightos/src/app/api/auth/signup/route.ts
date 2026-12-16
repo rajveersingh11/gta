@@ -6,7 +6,11 @@ import {
   verifyFirebaseIdToken,
 } from '@/lib/auth/session';
 import { hashPassword } from '@/lib/auth/password';
-import { consumeAuthRateLimit, recordAuthEvent } from '@/lib/auth/security';
+import {
+  consumeAuthRateLimit,
+  recordAuthEvent,
+  safeEqualString,
+} from '@/lib/auth/security';
 import {
   createClientRecord,
   createPortalUser,
@@ -105,14 +109,22 @@ export async function POST(req: Request) {
     const passwordHash = d.password ? hashPassword(d.password) : null;
 
     if (d.role === 'admin') {
+      if (!(await consumeAuthRateLimit(req, 'admin-invite', d.email, 5, 3600))) {
+        await recordAuthEvent(req, 'ADMIN_INVITE', 'THROTTLED', d.email);
+        return NextResponse.json(
+          { error: 'Too many admin invite attempts. Try again later.' },
+          { status: 429, headers: { 'Retry-After': '3600' } }
+        );
+      }
       const expectedCode = process.env.ADMIN_INVITE_CODE?.trim();
       if (!expectedCode) {
+        await recordAuthEvent(req, 'ADMIN_INVITE', 'FAILURE', d.email);
         return NextResponse.json(
           { error: 'Admin signup is not configured.' },
           { status: 503 }
         );
       }
-      if ((d.inviteCode || '').trim() !== expectedCode) {
+      if (!safeEqualString((d.inviteCode || '').trim(), expectedCode)) {
         await recordAuthEvent(req, 'ADMIN_INVITE', 'FAILURE', d.email);
         return NextResponse.json(
           { error: 'Invalid Admin Invite Code.' },

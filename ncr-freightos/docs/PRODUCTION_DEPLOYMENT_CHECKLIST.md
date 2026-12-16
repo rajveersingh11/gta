@@ -2,7 +2,7 @@
 
 ## Authentication
 
-- Run `npm run check:production-env` before starting the production server; it validates the session secret, HTTPS origin, Supabase URL, and service-role key without printing secret values.
+- Run `npm run check:production-env` before starting the production server; it validates `SESSION_SECRET`, HTTPS `APP_ORIGIN`, HTTPS `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, rejects `ENABLE_DEMO_AUTH=true` and weak/default `ADMIN_INVITE_CODE`, and enforces all-or-nothing Cashfree and notification groups whenever any variable in those groups is set (without printing secret values).
 - Set a unique high-entropy `SESSION_SECRET`.
 - Set `ENABLE_DEMO_AUTH=false`.
 - Set `APP_ORIGIN` to the canonical HTTPS origin; all mutating `/api/*` requests are origin-checked, except signed webhooks.
@@ -74,7 +74,36 @@
 ## Release
 
 - Use HTTPS and production-only environment variables.
-- Set appropriate cache and security headers.
-- Confirm logs do not contain secrets or full session tokens.
-- Record a rollback commit and database migration rollback plan.
+- Verify security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security`, and `Content-Security-Policy-Report-Only`) are returned by the deployed origin; promote CSP from `Report-Only` to enforcing after verifying PDF, Firebase Auth, and media playback logs.
+- Confirm logs do not contain secrets or full session tokens, and verify `x-request-id` echoes on API responses for correlation with `operational_audit_events`.
 - Monitor authentication, 5xx errors, payment webhooks, uploads, and media 404s.
+
+### Rollout Gates (Go / No-Go)
+
+- [ ] `CI / verify` green on release commit and branch protection enabled on `main`.
+- [ ] Migrations `001`–`014` applied and verified in staging Supabase (confirm `pgcrypto` enabled for migration `013` and `claim_trip_notifications` / `purge_*` RPC permissions).
+- [ ] `npm run check:production-env` passes against production environment values.
+- [ ] Owner sign-off on backup/restore drill below and alert routing owner assigned.
+
+### Rollback Procedure
+
+- **App rollback:** Redeploy the recorded previous known-good commit SHA and rerun post-deploy checks below.
+- **Database rollback:** Take a pre-migration Supabase snapshot before applying migrations. Prefer forward-fix migrations for additive schema changes (`002`–`014`); only restore from snapshot when a breaking migration fails before accepting new writes.
+- **Emergency payout halt:** Disable `CASHFREE_PAYOUT_CLIENT_ID`/`SECRET` or halt writes; payouts fail closed (`503`) in production without simulating UTRs.
+
+### Backup, Recovery & Ownership Sign-Off
+
+| Field | Target / Owner | Verification Evidence |
+| --- | --- | --- |
+| RPO (max data loss) | _TBD (e.g., <= 1 hour)_ | _Supabase backup tier / PITR config link_ |
+| RTO (max restore time) | _TBD (e.g., <= 2 hours)_ | _Latest restore drill date & log link_ |
+| On-call / Release Owner | _TBD_ | _Alert channel / escalation contact_ |
+| Last Restore Drill | _Pending_ | _Verified staging table counts & login check_ |
+
+### Post-Deploy Verification
+
+- Confirm unauthenticated `GET /api/firm-settings` returns `401` and `GET /api/trips` returns `401`.
+- Confirm `GET /api/track?lr=GTA/26-27/0001` (or live LR) returns no financial/owner PII.
+- Confirm `PATCH /api/firm-settings` writes a `FIRM_SETTINGS_UPDATED` row with redacted details in `/admin/audit`.
+- Confirm `POST /api/webhooks/autocollect` rejects stale timestamps / invalid signatures (`401`).
+- Run `npm run smoke:browser` and `npm run verify:media` against the deployed HTTPS origin.

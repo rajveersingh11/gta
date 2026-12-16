@@ -3,6 +3,10 @@
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
 import { TEN_POINT_KYC_STEPS } from '@/lib/constants/rateCard';
+import {
+  validateBoltSealFormat,
+  validateEwayBillFormat,
+} from '@/lib/utils/compliance';
 import { KycChecklistState, KycStepKey } from '@/types/freight';
 
 interface GateChecklistProps {
@@ -33,6 +37,7 @@ export function GateChecklist({
   const [localState, setLocalState] = useState<Partial<KycChecklistState>>(checklist);
   const [seal, setSeal] = useState(boltSealNumber);
   const [eway, setEway] = useState(ewayBillNo);
+  const [validationError, setValidationError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const passedCount = TEN_POINT_KYC_STEPS.filter(
@@ -54,7 +59,23 @@ export function GateChecklist({
     });
   }
 
+  const sealValid = !seal.trim() || validateBoltSealFormat(seal);
+  const ewayValid = !eway.trim() || validateEwayBillFormat(eway);
+
   async function handleMarkAllAndSave() {
+    if (!validateBoltSealFormat(seal)) {
+      setValidationError(
+        'Enter a valid Bolt Seal serial number (4–32 alphanumeric/hyphen chars) before marking all 10 verified.'
+      );
+      return;
+    }
+    if (!validateEwayBillFormat(eway)) {
+      setValidationError(
+        'Enter a valid 12-digit E-Way Bill number before marking all 10 verified.'
+      );
+      return;
+    }
+    setValidationError(null);
     const allPassed: Partial<KycChecklistState> = {};
     const now = new Date().toISOString();
     TEN_POINT_KYC_STEPS.forEach((s) => {
@@ -69,8 +90,8 @@ export function GateChecklist({
     try {
       await onSave({
         kyc_checklist: allPassed,
-        bolt_seal_number: seal,
-        eway_bill_no: eway,
+        bolt_seal_number: seal.trim().toUpperCase(),
+        eway_bill_no: eway.trim(),
       });
     } finally {
       setSaving(false);
@@ -78,12 +99,23 @@ export function GateChecklist({
   }
 
   async function handleSave() {
+    if (!sealValid) {
+      setValidationError(
+        'Bolt Seal must be 4–32 uppercase alphanumeric or hyphen characters.'
+      );
+      return;
+    }
+    if (!ewayValid) {
+      setValidationError('E-Way Bill must be exactly 12 numeric digits.');
+      return;
+    }
+    setValidationError(null);
     setSaving(true);
     try {
       await onSave({
         kyc_checklist: localState,
-        bolt_seal_number: seal,
-        eway_bill_no: eway,
+        bolt_seal_number: seal.trim().toUpperCase(),
+        eway_bill_no: eway.trim(),
       });
     } finally {
       setSaving(false);
@@ -135,23 +167,53 @@ export function GateChecklist({
           </label>
           <input
             value={seal}
-            onChange={(e) => setSeal(e.target.value.toUpperCase())}
+            onChange={(e) => {
+              setSeal(e.target.value.toUpperCase());
+              setValidationError(null);
+            }}
             placeholder="e.g. SEAL-88421"
-            className="w-full rounded-lg border border-stone-300 px-3 py-2 font-mono text-sm focus:border-[#e85d3f] focus:outline-none"
+            className={`w-full rounded-lg border px-3 py-2 font-mono text-sm focus:outline-none ${
+              sealValid
+                ? 'border-stone-300 focus:border-[#e85d3f]'
+                : 'border-rose-400 focus:border-rose-500'
+            }`}
           />
+          {!sealValid && (
+            <p className="mt-1 text-[11px] font-medium text-rose-700">
+              Use 4–32 uppercase letters, numbers, or hyphens (local format check only).
+            </p>
+          )}
         </div>
         <div>
           <label className="mb-1 block text-xs font-semibold text-stone-600">
-            E-Way Bill No. (Part-B Updated w/ GTA GSTIN)
+            E-Way Bill No. (Local Format Check Only)
           </label>
           <input
             value={eway}
-            onChange={(e) => setEway(e.target.value)}
+            onChange={(e) => {
+              setEway(e.target.value.replace(/\D/g, '').slice(0, 12));
+              setValidationError(null);
+            }}
             placeholder="12-digit EWB No."
-            className="w-full rounded-lg border border-stone-300 px-3 py-2 font-mono text-sm focus:border-[#e85d3f] focus:outline-none"
+            className={`w-full rounded-lg border px-3 py-2 font-mono text-sm focus:outline-none ${
+              ewayValid
+                ? 'border-stone-300 focus:border-[#e85d3f]'
+                : 'border-rose-400 focus:border-rose-500'
+            }`}
           />
+          <p className={`mt-1 text-[11px] ${ewayValid ? 'text-stone-500' : 'font-medium text-rose-700'}`}>
+            {ewayValid
+              ? 'Local 12-digit check only — verify Part-B directly on ewaybillgst.gov.in.'
+              : 'E-Way Bill must be exactly 12 numeric digits.'}
+          </p>
         </div>
       </div>
+
+      {validationError && (
+        <p className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+          {validationError}
+        </p>
+      )}
 
       <div className="mt-5 space-y-5">
         {STAGES.map((stage) => {

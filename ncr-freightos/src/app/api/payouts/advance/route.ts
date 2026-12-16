@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { getServerSession } from '@/lib/auth/session';
 import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getTripBundle, recordPaymentEvent } from '@/lib/data/repository';
@@ -16,6 +17,8 @@ export async function POST(req: Request) {
         { status: 403 }
       );
     }
+    const limited = await enforceApiRateLimit(req, 'payout-advance', session.uid, 20, 900);
+    if (limited) return limited;
 
     const { tripId, adminCreditOverride, manualUtr } = (await req.json()) as {
       tripId?: string;
@@ -34,6 +37,13 @@ export async function POST(req: Request) {
     }
 
     const { trip, financials: fin, vehicle } = bundle;
+
+    if (trip.cancellation_status && trip.cancellation_status !== 'ACTIVE') {
+      return NextResponse.json(
+        { error: 'Blocked: Trips pending or approved for cancellation cannot release advance payouts.' },
+        { status: 409 }
+      );
+    }
 
     // 2. Enforce Golden Security & 80/20 Cash-Flow Guardrails
     if (!trip.kyc_complete) {
@@ -130,12 +140,15 @@ export async function POST(req: Request) {
     });
 
     if (!cfResult.ok) {
+      const notConfigured =
+        cfResult.raw.error === 'cashfree_not_configured' ||
+        cfResult.raw.error === 'cashfree_env_not_production';
       return NextResponse.json(
         {
           error: cfResult.error || 'Cashfree payout failed',
           cashfree: cfResult.raw,
         },
-        { status: 502 }
+        { status: notConfigured ? 503 : 502 }
       );
     }
 

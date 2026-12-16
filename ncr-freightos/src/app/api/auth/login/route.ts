@@ -83,6 +83,12 @@ export async function POST(req: Request) {
       );
       if (portalUser) {
         if (portalRole && portalUser.role !== portalRole) {
+          await recordAuthEvent(
+            req,
+            'LOGIN',
+            'FAILURE',
+            verified.email || verified.phone_number || 'firebase-user'
+          );
           return NextResponse.json(
             {
               error: `This account is registered as "${portalUser.role}". Switch to that portal tab to log in.`,
@@ -139,7 +145,6 @@ export async function POST(req: Request) {
     } else if (email && password) {
       if (
         process.env.NODE_ENV === 'production' &&
-        (process.env.ENABLE_DEMO_AUTH !== 'true') &&
         ['client@apexauto.in', 'partner@sharmafleet.in', 'admin@ncrfreightos.in'].includes(email.toLowerCase())
       ) {
         await recordAuthEvent(req, 'LOGIN', 'FAILURE', email);
@@ -187,6 +192,7 @@ export async function POST(req: Request) {
         );
       }
       if (isFirebaseConfigured()) {
+        await recordAuthEvent(req, 'LOGIN', 'FAILURE', phone);
         return NextResponse.json(
           { error: 'Use Firebase Phone OTP verification when Firebase Auth is active.' },
           { status: 403 }

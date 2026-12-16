@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { CheckCircle2, Lock, ShieldCheck, Truck } from 'lucide-react';
+import { AlertTriangle, Lock, ShieldCheck, Truck } from 'lucide-react';
 import { PodStatus, TripBundle } from '@/types/freight';
 import { formatINR } from '@/lib/utils/compliance';
 import { PhotoLightbox } from '@/components/ui/PhotoLightbox';
@@ -155,9 +155,15 @@ export function ClientShipmentsView({ bundles }: { bundles: TripBundle[] }) {
                 <div className="mt-0.5 font-mono font-bold">
                   {b.trip.eway_bill_no || 'Part-B Pending'}
                 </div>
-                <div className="flex items-center gap-1 text-[11px] text-emerald-700">
-                  <CheckCircle2 className="h-3 w-3" /> Transporter ID Mapped
-                </div>
+                {b.trip.eway_bill_no ? (
+                  <div className="text-[11px] text-stone-600">
+                    Recorded locally — verify on GST portal
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1 text-[11px] text-amber-800">
+                    <AlertTriangle className="h-3 w-3" /> Not yet provided
+                  </div>
+                )}
               </div>
             </div>
 

@@ -36,14 +36,23 @@ function hashValue(value: string): string {
     .digest('hex');
 }
 
+const REDACTED_KEY_PATTERN =
+  /(password|secret|token|otp|cookie|authorization|invitecode|pan|aadhaar|bankaccount|accountno|ifsc|utr|privatekey)/i;
+
 function sanitizeDetails(details: AuditDetails): AuditDetails {
   return Object.fromEntries(
     Object.entries(details)
       .slice(0, 20)
-      .map(([key, value]) => [
-        key.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 60),
-        typeof value === 'string' ? value.slice(0, 200) : value,
-      ])
+      .map(([key, value]) => {
+        const cleanKey = key.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 60);
+        if (REDACTED_KEY_PATTERN.test(cleanKey)) {
+          return [cleanKey, '[REDACTED]'];
+        }
+        return [
+          cleanKey,
+          typeof value === 'string' ? value.slice(0, 200) : value,
+        ];
+      })
   );
 }
 

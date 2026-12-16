@@ -1,41 +1,59 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const REQUEST_ID_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/;
+
+function resolveRequestId(request: NextRequest): string {
+  const supplied = request.headers.get('x-request-id')?.trim();
+  if (supplied && REQUEST_ID_PATTERN.test(supplied)) return supplied;
+  return crypto.randomUUID();
+}
 
 export function proxy(request: NextRequest) {
+  const requestId = resolveRequestId(request);
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set('x-request-id', requestId);
+
+  const reject = (error: string, status: number) => {
+    const res = NextResponse.json({ error, requestId }, { status });
+    res.headers.set('x-request-id', requestId);
+    return res;
+  };
+
   if (
     !request.nextUrl.pathname.startsWith('/api/') ||
     !WRITE_METHODS.has(request.method) ||
     request.nextUrl.pathname.startsWith('/api/webhooks/') ||
     request.nextUrl.pathname === '/api/notifications/dispatch'
   ) {
-    return NextResponse.next();
+    const res = NextResponse.next({ request: { headers: requestHeaders } });
+    res.headers.set('x-request-id', requestId);
+    return res;
   }
 
   const origin = request.headers.get('origin');
   const configuredOrigin = process.env.APP_ORIGIN;
   if (process.env.NODE_ENV === 'production' && !configuredOrigin) {
-    return NextResponse.json(
-      { error: 'Application origin is not configured.' },
-      { status: 503 }
-    );
+    return reject('Application origin is not configured.', 503);
   }
 
   let actualOrigin: string;
   try {
     actualOrigin = new URL(origin || '').origin;
   } catch {
-    return NextResponse.json({ error: 'Invalid request origin.' }, { status: 403 });
+    return reject('Invalid request origin.', 403);
   }
 
   const expectedOrigin = configuredOrigin
     ? new URL(configuredOrigin).origin
     : request.nextUrl.origin;
   if (actualOrigin !== expectedOrigin) {
-    return NextResponse.json({ error: 'Cross-origin request rejected.' }, { status: 403 });
+    return reject('Cross-origin request rejected.', 403);
   }
 
-  return NextResponse.next();
+  const res = NextResponse.next({ request: { headers: requestHeaders } });
+  res.headers.set('x-request-id', requestId);
+  return res;
 }
 
 export const config = {

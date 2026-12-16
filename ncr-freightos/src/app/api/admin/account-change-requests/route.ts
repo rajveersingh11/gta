@@ -1,10 +1,13 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
+import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getServerSession } from '@/lib/auth/session';
 import {
   listClientAccountChangeRequests,
   resolveClientAccountChangeRequest,
 } from '@/lib/data/repository';
+import { isSupabaseAdminConfigured } from '@/lib/supabase/server';
 
 const decisionSchema = z.object({
   id: z.string().uuid(),
@@ -36,6 +39,14 @@ export async function PATCH(req: Request) {
   if (!session || session.role !== 'admin') {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
   }
+  const limited = await enforceApiRateLimit(
+    req,
+    'admin-account-changes',
+    session.uid,
+    60,
+    900
+  );
+  if (limited) return limited;
   try {
     const parsed = decisionSchema.safeParse(await req.json());
     if (!parsed.success) {
@@ -47,6 +58,24 @@ export async function PATCH(req: Request) {
       approved: parsed.data.decision === 'APPROVED',
       review_note: parsed.data.note || '',
     });
+    if (!isSupabaseAdminConfigured()) {
+      await recordOperationalAudit(req, session, {
+        action:
+          request.request_type === 'ACCOUNT_UPDATE'
+            ? `CLIENT_ACCOUNT_CHANGE_${parsed.data.decision}`
+            : `CLIENT_INVOICE_CHANGE_${parsed.data.decision}`,
+        entityType: request.request_type === 'ACCOUNT_UPDATE' ? 'client' : 'trip',
+        entityId:
+          request.request_type === 'ACCOUNT_UPDATE'
+            ? request.client_id
+            : request.trip_id,
+        details: {
+          changeRequestId: request.id,
+          requestType: request.request_type,
+          decision: parsed.data.decision,
+        },
+      });
+    }
     return NextResponse.json({ request });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to resolve account request.';

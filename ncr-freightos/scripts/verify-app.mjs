@@ -589,6 +589,29 @@ async function run() {
       assert.ok(!driverPage.text.includes(forbidden), `Leaked ${forbidden}`);
     }
 
+    const badMimeForm = new FormData();
+    badMimeForm.append('file', new Blob([Buffer.from('<svg></svg>')], { type: 'image/svg+xml' }), 'xss.svg');
+    badMimeForm.append('bucket', 'pod-photos');
+    badMimeForm.append('key', 'seal');
+    badMimeForm.append('tripId', '33333333-3333-4333-8333-333333333302');
+    const badMimeUpload = await fetch(`${BASE_URL}/api/storage/upload`, {
+      method: 'POST',
+      headers: { cookie: adminCookie, origin: BASE_URL },
+      body: badMimeForm,
+    });
+    assert.equal(badMimeUpload.status, 400, 'Expected 400 for non-image MIME on pod-photos');
+
+    const badPhotoRef = await fetchText('/api/trips/33333333-3333-4333-8333-333333333302', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        action: 'upload_photo',
+        photoSlot: 'seal',
+        photoUrl: 'https://evil.example/tracker.png',
+      }),
+    });
+    assert.equal(badPhotoRef.res.status, 400, 'Expected 400 for arbitrary photoUrl');
+
     const photoForm = new FormData();
     photoForm.append('file', new Blob([Buffer.from('fake-jpeg-bytes')], { type: 'image/jpeg' }), 'seal.jpg');
     photoForm.append('bucket', 'pod-photos');
@@ -620,6 +643,24 @@ async function run() {
     });
     assert.equal(docUpload.status, 200);
     const docJson = await docUpload.json();
+    const firmUnauth = await fetchText('/api/firm-settings');
+    assert.equal(firmUnauth.res.status, 401, 'Expected 401 for unauth GET /api/firm-settings');
+    assert.equal(firmUnauth.res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(firmUnauth.res.headers.get('x-frame-options'), 'DENY');
+    assert.ok(firmUnauth.res.headers.get('referrer-policy'));
+    assert.ok(firmUnauth.res.headers.get('content-security-policy-report-only'));
+    assert.ok(firmUnauth.res.headers.get('x-request-id'));
+
+    const firmPartner = await fetchText('/api/firm-settings', {
+      headers: { cookie: sharmaCookie },
+    });
+    assert.equal(firmPartner.res.status, 403, 'Expected 403 for non-admin GET /api/firm-settings');
+
+    const firmAdmin = await fetchText('/api/firm-settings', {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(firmAdmin.res.status, 200, 'Expected 200 for admin GET /api/firm-settings');
+
     const saveDoc = await fetchText('/api/firm-settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', cookie: adminCookie },
@@ -628,7 +669,17 @@ async function run() {
     assert.equal(saveDoc.res.status, 200);
     const saveDocJson = JSON.parse(saveDoc.text);
     assert.ok(saveDocJson.settings.doc_gst_reg06_url.includes('/api/storage/file?bucket=kyc-docs'));
-    console.log('✓ 4 Static Firm Document Upload & Signed URL verified');
+
+    const firmAuditRes = await fetchText('/api/admin/audit?action=FIRM_SETTINGS_UPDATED', {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(firmAuditRes.res.status, 200);
+    const firmAuditEvents = JSON.parse(firmAuditRes.text).events;
+    assert.ok(
+      Array.isArray(firmAuditEvents) && firmAuditEvents.length > 0,
+      'Expected FIRM_SETTINGS_UPDATED audit event'
+    );
+    console.log('✓ Firm Settings RBAC, Audit, Security Headers & 4 Static Doc Upload verified');
 
     // 8. Partner Halting Claim + Admin Approval
     const haltPost = await fetchText('/api/halting-claims', {
@@ -764,6 +815,18 @@ async function run() {
       }),
     });
     assert.equal(badTokenCheckin.res.status, 401);
+
+    const badSealCheckin = await fetchText('/api/trips/33333333-3333-4333-8333-333333333302', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'driver_checkin',
+        checkinType: 'confirm_seal',
+        bolt_seal_number: 'BAD SEAL!',
+        driverToken: 'drv-token-0002',
+      }),
+    });
+    assert.equal(badSealCheckin.res.status, 400, 'Expected 400 for invalid bolt seal format');
 
     const sealCheckin = await fetchText('/api/trips/33333333-3333-4333-8333-333333333302', {
       method: 'PATCH',

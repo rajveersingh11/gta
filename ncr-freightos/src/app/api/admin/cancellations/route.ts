@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getServerSession } from '@/lib/auth/session';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/server';
@@ -39,6 +40,8 @@ export async function PATCH(req: Request) {
   if (!session || session.role !== 'admin') {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
   }
+  const limited = await enforceApiRateLimit(req, 'admin-cancellations', session.uid, 60, 900);
+  if (limited) return limited;
   try {
     const parsed = decisionSchema.safeParse(await req.json());
     if (!parsed.success) {

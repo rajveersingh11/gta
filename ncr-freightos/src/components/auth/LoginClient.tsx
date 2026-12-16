@@ -518,7 +518,7 @@ export function LoginClient({
               </button>
             </div>
 
-            {!firebaseEnabled && (
+            {demoEnabled && !firebaseEnabled && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-700/80 bg-stone-900/80 px-3 py-2">
                 <span className="font-mono text-[10px] text-stone-400">
                   Demo Trip: <strong className="text-stone-200">GTA/26-27/0002</strong> • Vikram Singh (+919911445566)

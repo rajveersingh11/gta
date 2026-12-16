@@ -338,7 +338,7 @@ export function SignupClient({
                   required
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value)}
-                  placeholder="Enter ADMIN_INVITE_CODE (Dev default: NCR-ADMIN-2026)"
+                  placeholder="Enter ADMIN_INVITE_CODE"
                   className="w-full rounded-lg border border-amber-300 bg-white p-2 font-mono"
                 />
                 <p className="text-[11px] text-amber-900">

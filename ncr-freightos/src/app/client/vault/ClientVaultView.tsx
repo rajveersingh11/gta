@@ -96,7 +96,7 @@ export function ClientVaultView({
                       onClick={() => downloadTdsDeclarationPdf(firm, client)}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#24211f] px-3 py-1.5 text-[11px] font-bold text-[#f4d06f]"
                     >
-                      <Download className="h-3 w-3" /> Download Signed PDF
+                      <Download className="h-3 w-3" /> Download Declaration PDF (Unsigned)
                     </button>
                   ) : signedUrl ? (
                     <a

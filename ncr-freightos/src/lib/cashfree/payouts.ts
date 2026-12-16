@@ -38,6 +38,17 @@ export async function triggerCashfreeImpsTransfer(
   input: CashfreeTransferInput
 ): Promise<CashfreeTransferResult> {
   if (!isCashfreeConfigured()) {
+    if (process.env.NODE_ENV === 'production') {
+      return {
+        ok: false,
+        mode: 'LIVE_CASHFREE',
+        transferId: input.transferId,
+        utr: '',
+        status: 'FAILED',
+        raw: { error: 'cashfree_not_configured' },
+        error: 'Cashfree payout credentials are not configured in production.',
+      };
+    }
     const simUtr = `SIMIMPS${Date.now().toString().slice(-8)}`;
     return {
       ok: true,
@@ -51,6 +62,20 @@ export async function triggerCashfreeImpsTransfer(
         transfer_amount: input.amount,
         utr: simUtr,
       },
+    };
+  }
+  if (
+    process.env.NODE_ENV === 'production' &&
+    process.env.CASHFREE_ENV !== 'PRODUCTION'
+  ) {
+    return {
+      ok: false,
+      mode: 'LIVE_CASHFREE',
+      transferId: input.transferId,
+      utr: '',
+      status: 'FAILED',
+      raw: { error: 'cashfree_env_not_production' },
+      error: 'CASHFREE_ENV must be PRODUCTION in production.',
     };
   }
 
@@ -111,12 +136,22 @@ export async function triggerCashfreeImpsTransfer(
 export function verifyCashfreeWebhookSignature(
   rawBody: string,
   timestamp: string | null,
-  signature: string | null
+  signature: string | null,
+  maxSkewSeconds = 300
 ): boolean {
   const secret = process.env.CASHFREE_WEBHOOK_SECRET;
   if (!secret || !timestamp || !signature) return false;
 
-  const signedPayload = `${timestamp}${rawBody}`;
+  const trimmedTs = timestamp.trim();
+  if (!/^\d+$/.test(trimmedTs)) return false;
+  const parsedTs = Number(trimmedTs);
+  if (!Number.isFinite(parsedTs)) return false;
+  const timestampMs = trimmedTs.length >= 13 ? parsedTs : parsedTs * 1000;
+  if (Math.abs(Date.now() - timestampMs) > maxSkewSeconds * 1000) {
+    return false;
+  }
+
+  const signedPayload = `${trimmedTs}${rawBody}`;
   const expected = crypto
     .createHmac('sha256', secret)
     .update(signedPayload)

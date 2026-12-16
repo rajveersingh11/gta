@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth/session';
+import { safeEqualString } from '@/lib/auth/security';
+import { recordOperationalAudit } from '@/lib/audit/operations';
 import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { hasPartnerIdentity, ownsVehicle } from '@/lib/auth/authorization';
 import { getTripBundle } from '@/lib/data/repository';
@@ -11,6 +13,13 @@ import {
 
 const MAX_PHOTO_BYTES = 220 * 1024; // Hard cap (~180 KB compressed driver photos)
 const MAX_DOC_BYTES = 5 * 1024 * 1024; // 5 MB for statutory PDFs/scans
+const ALLOWED_PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_DOC_TYPES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
 
 export async function POST(req: Request) {
   try {
@@ -43,6 +52,12 @@ export async function POST(req: Request) {
         return NextResponse.json(
           { error: 'Admin access required to upload firm KYC documents.' },
           { status: 403 }
+        );
+      }
+      if (!ALLOWED_DOC_TYPES.has(file.type)) {
+        return NextResponse.json(
+          { error: 'Only PDF, JPEG, PNG, or WebP documents are allowed.' },
+          { status: 400 }
         );
       }
       if (file.size > MAX_DOC_BYTES) {
@@ -80,8 +95,19 @@ export async function POST(req: Request) {
       if (!bundle) {
         return NextResponse.json({ error: 'Trip not found.' }, { status: 404 });
       }
+      if (
+        bundle.trip.cancellation_status &&
+        bundle.trip.cancellation_status !== 'ACTIVE'
+      ) {
+        return NextResponse.json(
+          { error: 'Trips pending or approved for cancellation cannot accept new photos.' },
+          { status: 409 }
+        );
+      }
       const tokenMatches = Boolean(
-        driverToken && driverToken === bundle.trip.driver_token
+        driverToken &&
+          bundle.trip.driver_token &&
+          safeEqualString(driverToken, bundle.trip.driver_token)
       );
       const isAdmin = session?.role === 'admin';
       const isFleetOwner =
@@ -94,6 +120,12 @@ export async function POST(req: Request) {
       const isDriverLink = !session && tokenMatches;
       if (!isAdmin && !isFleetOwner && !isAssignedDriver && !isDriverLink) {
         return NextResponse.json({ error: 'Unauthorized photo upload.' }, { status: 403 });
+      }
+      if (!ALLOWED_PHOTO_TYPES.has(file.type)) {
+        return NextResponse.json(
+          { error: 'Only JPEG, PNG, or WebP images are allowed for trip photos.' },
+          { status: 400 }
+        );
       }
       if (file.size > MAX_PHOTO_BYTES) {
         return NextResponse.json(
@@ -125,6 +157,16 @@ export async function POST(req: Request) {
       file.type || 'application/octet-stream'
     );
     const signedUrl = await resolveSignedUrl(storageRef, 900, driverToken || undefined);
+    await recordOperationalAudit(req, session, {
+      action: 'STORAGE_UPLOADED',
+      entityType: bucket === 'pod-photos' ? 'trip' : 'firm_settings',
+      entityId: bucket === 'pod-photos' ? tripId : 'default',
+      details: {
+        bucket,
+        contentType: file.type,
+        sizeKb: Math.round(file.size / 1024),
+      },
+    });
 
     return NextResponse.json({
       storageRef,

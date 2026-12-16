@@ -28,7 +28,7 @@ export default async function DriverTripPage({
         <RoleSwitcherBanner
           currentRole={session?.role || 'driver'}
           displayName={session?.displayName || 'Driver'}
-          isDemo={session?.isDemo ?? true}
+          isDemo={session?.isDemo ?? false}
         />
       </div>
 

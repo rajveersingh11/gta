@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
+import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getServerSession } from '@/lib/auth/session';
 import {
   createQuoteLead,
@@ -39,6 +41,8 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
+    const limited = await enforceApiRateLimit(req, 'leads-submit', 'public', 15, 900);
+    if (limited) return limited;
     const raw = await req.json();
     const parsed = leadSchema.safeParse(raw);
     if (!parsed.success) {
@@ -69,6 +73,8 @@ export async function PATCH(req: Request) {
     if (session.role !== 'admin') {
       return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
     }
+    const limited = await enforceApiRateLimit(req, 'leads-update', session.uid, 60, 900);
+    if (limited) return limited;
     const body = (await req.json()) as {
       id?: string;
       status?: 'NEW' | 'QUOTED' | 'CONVERTED';
@@ -77,6 +83,12 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: 'id and status required' }, { status: 400 });
     }
     const lead = await updateQuoteLeadStatus(body.id, body.status);
+    await recordOperationalAudit(req, session, {
+      action: 'QUOTE_LEAD_UPDATED',
+      entityType: 'quote_lead',
+      entityId: body.id,
+      details: { status: body.status },
+    });
     return NextResponse.json({ lead });
   } catch (err) {
     return NextResponse.json(

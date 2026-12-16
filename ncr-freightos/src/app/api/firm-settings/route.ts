@@ -1,12 +1,24 @@
 import { NextResponse } from 'next/server';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
+import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getServerSession } from '@/lib/auth/session';
 import { getFirmSettings, updateFirmSettings } from '@/lib/data/repository';
 import { FirmSettings } from '@/types/freight';
 
 export async function GET() {
   try {
+    const session = await getServerSession();
+    if (!session) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+    if (session.role !== 'admin') {
+      return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    }
     const settings = await getFirmSettings();
-    return NextResponse.json({ settings });
+    return NextResponse.json(
+      { settings },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Failed to load settings' },
@@ -24,8 +36,18 @@ export async function PATCH(req: Request) {
     if (session.role !== 'admin') {
       return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
     }
+    const limited = await enforceApiRateLimit(req, 'firm-settings-write', session.uid, 20, 900);
+    if (limited) return limited;
     const patch = (await req.json()) as Partial<FirmSettings>;
     const updated = await updateFirmSettings(patch);
+    await recordOperationalAudit(req, session, {
+      action: 'FIRM_SETTINGS_UPDATED',
+      entityType: 'firm_settings',
+      entityId: 'default',
+      details: {
+        updatedFields: Object.keys(patch).sort().join(','),
+      },
+    });
     return NextResponse.json({ settings: updated });
   } catch (err) {
     return NextResponse.json(

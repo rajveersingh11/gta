@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { getServerSession } from '@/lib/auth/session';
 import { hasPartnerIdentity, ownsVehicle } from '@/lib/auth/authorization';
 import { getTripBundle } from '@/lib/data/repository';
@@ -103,6 +104,14 @@ export async function POST(req: Request, context: RouteContext) {
     const now = new Date();
     const nowIso = now.toISOString();
     if (body.action === 'revoke') {
+      const limited = await enforceApiRateLimit(
+        req,
+        'trip-location-control',
+        session?.uid || tripId,
+        20,
+        900
+      );
+      if (limited) return limited;
       const { error: revokeError } = await client
         .from('trip_driver_location_consents')
         .update({ revoked_at: nowIso })
@@ -130,6 +139,14 @@ export async function POST(req: Request, context: RouteContext) {
     }
 
     if (body.action === 'consent') {
+      const limited = await enforceApiRateLimit(
+        req,
+        'trip-location-control',
+        session?.uid || tripId,
+        20,
+        900
+      );
+      if (limited) return limited;
       const expiresAt = new Date(now.getTime() + 6 * 60 * 60 * 1000).toISOString();
       const { error } = await client
         .from('trip_driver_location_consents')

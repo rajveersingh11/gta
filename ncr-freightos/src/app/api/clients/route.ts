@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { getServerSession } from '@/lib/auth/session';
 import { recordOperationalAudit } from '@/lib/audit/operations';
 import {
@@ -60,6 +61,8 @@ export async function POST(req: Request) {
     if (session.role !== 'admin') {
       return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
     }
+    const limited = await enforceApiRateLimit(req, 'clients-create', session.uid, 30, 900);
+    if (limited) return limited;
     const raw = await req.json();
     const parsed = clientSchema.safeParse(raw);
     if (!parsed.success) {

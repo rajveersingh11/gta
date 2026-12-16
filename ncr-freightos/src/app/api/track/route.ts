@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { lookupPublicTripStatus } from '@/lib/data/repository';
 
 export async function GET(req: Request) {
+  const limited = await enforceApiRateLimit(req, 'public-track', 'public', 60, 300);
+  if (limited) return limited;
   const { searchParams } = new URL(req.url);
   const lr = searchParams.get('lr') || '';
   if (!lr.trim()) {

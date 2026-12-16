@@ -1,13 +1,20 @@
 import { NextResponse } from 'next/server';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { getServerSession } from '@/lib/auth/session';
 import { getFirmSettings, listTripBundles } from '@/lib/data/repository';
 
 function csvEscape(val: string | number | null | undefined): string {
-  const s = String(val ?? '');
-  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
-    return `"${s.replace(/"/g, '""')}"`;
+  const raw = String(val ?? '').replace(/\0/g, '');
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (
+    safe.includes(',') ||
+    safe.includes('"') ||
+    safe.includes('\n') ||
+    safe.includes('\r')
+  ) {
+    return `"${safe.replace(/"/g, '""')}"`;
   }
-  return s;
+  return safe;
 }
 
 export async function GET(req: Request) {
@@ -19,6 +26,8 @@ export async function GET(req: Request) {
     if (session.role !== 'admin') {
       return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
     }
+    const limited = await enforceApiRateLimit(req, 'gstr1-export', session.uid, 20, 900);
+    if (limited) return limited;
 
     const { searchParams } = new URL(req.url);
     const month = searchParams.get('month'); // Optional YYYY-MM filter

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { getServerSession } from '@/lib/auth/session';
 import { hasPartnerIdentity, ownsVehicle } from '@/lib/auth/authorization';
 import { recordOperationalAudit } from '@/lib/audit/operations';
@@ -53,6 +54,8 @@ export async function POST(req: Request) {
     if (session.role !== 'partner' && session.role !== 'admin') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+    const limited = await enforceApiRateLimit(req, 'halting-create', session.uid, 30, 900);
+    if (limited) return limited;
 
     const raw = await req.json();
     const parsed = createClaimSchema.safeParse(raw);
@@ -128,6 +131,8 @@ export async function PATCH(req: Request) {
         { status: 403 }
       );
     }
+    const limited = await enforceApiRateLimit(req, 'halting-review', session.uid, 60, 900);
+    if (limited) return limited;
 
     const body = (await req.json()) as {
       claimId?: string;

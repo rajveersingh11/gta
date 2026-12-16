@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { getServerSession } from '@/lib/auth/session';
+import { safeEqualString } from '@/lib/auth/security';
 import { recordOperationalAudit } from '@/lib/audit/operations';
 import { enqueueEtaUpdate } from '@/lib/notifications/delivery';
+import { validateBoltSealFormat } from '@/lib/utils/compliance';
 import {
   hasPartnerIdentity,
   ownsVehicle,
@@ -107,6 +110,14 @@ export async function PATCH(
   try {
     const { tripId } = await context.params;
     const session = await getServerSession();
+    const limited = await enforceApiRateLimit(
+      req,
+      'trip-write',
+      session?.uid || 'driver-link',
+      session?.role === 'admin' ? 120 : 40,
+      900
+    );
+    if (limited) return limited;
     const body = (await req.json()) as {
       action?:
         | 'update_kyc'
@@ -154,7 +165,8 @@ export async function PATCH(
       }
       const tokenMatches = Boolean(
         body.driverToken &&
-          body.driverToken === existing.trip.driver_token &&
+          existing.trip.driver_token &&
+          safeEqualString(body.driverToken, existing.trip.driver_token) &&
           (!session || session.role === 'driver')
       );
       const isAdmin = session?.role === 'admin';
@@ -173,6 +185,17 @@ export async function PATCH(
         ownsVehicle(session, existing.vehicle);
       if (!tokenMatches && !isAdmin && !isFleetOwner && !isLinkedDriver) {
         return NextResponse.json({ error: 'Invalid driver link token.' }, { status: 401 });
+      }
+      const escapedTripId = tripId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const photoRefPattern = new RegExp(
+        `^(?:sandbox:)?pod-photos:trips/${escapedTripId}/[a-zA-Z0-9_-]+\\.(?:jpg|jpeg|png|webp)$`,
+        'i'
+      );
+      if (!photoRefPattern.test(body.photoUrl)) {
+        return NextResponse.json(
+          { error: 'Invalid trip photo storage reference.' },
+          { status: 400 }
+        );
       }
       const updated = await saveTripPhoto(tripId, body.photoSlot, body.photoUrl);
       await recordOperationalAudit(req, session, {
@@ -210,7 +233,8 @@ export async function PATCH(
             !body.driverToken));
       const tokenMatches =
         Boolean(body.driverToken) &&
-        body.driverToken === existing.trip.driver_token &&
+        Boolean(existing.trip.driver_token) &&
+        safeEqualString(body.driverToken!, existing.trip.driver_token!) &&
         (!session || session.role === 'driver');
 
       if (!hasPrivilegedSession && !tokenMatches) {
@@ -227,9 +251,9 @@ export async function PATCH(
         });
       } else if (body.checkinType === 'confirm_seal') {
         const cleanSeal = body.bolt_seal_number?.trim().toUpperCase();
-        if (!cleanSeal || cleanSeal.length < 4) {
+        if (!cleanSeal || !validateBoltSealFormat(cleanSeal)) {
           return NextResponse.json(
-            { error: 'Enter a valid Bolt Seal serial number (min 4 chars).' },
+            { error: 'Enter a valid Bolt Seal serial number (4–32 alphanumeric/hyphen chars).' },
             { status: 400 }
           );
         }
@@ -377,6 +401,20 @@ export async function PATCH(
 
     if (session.role !== 'admin') {
       return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    }
+
+    const adminExisting = await getTripBundle(tripId);
+    if (!adminExisting) {
+      return NextResponse.json({ error: 'Trip not found' }, { status: 404 });
+    }
+    if (
+      adminExisting.trip.cancellation_status &&
+      adminExisting.trip.cancellation_status !== 'ACTIVE'
+    ) {
+      return NextResponse.json(
+        { error: 'Trips pending or approved for cancellation cannot be modified.' },
+        { status: 409 }
+      );
     }
 
     if (body.action === 'record_payment') {

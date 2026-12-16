@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { getServerSession } from '@/lib/auth/session';
 import { recordOperationalAudit } from '@/lib/audit/operations';
 import {
@@ -51,6 +52,8 @@ export async function POST(req: Request) {
     if (session.role !== 'admin' && session.role !== 'partner') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+    const limited = await enforceApiRateLimit(req, 'drivers-create', session.uid, 30, 900);
+    if (limited) return limited;
     if (session.role === 'partner' && !session.ownerPan) {
       return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
     }

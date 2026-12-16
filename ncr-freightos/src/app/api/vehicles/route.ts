@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { getServerSession } from '@/lib/auth/session';
 import { hasPartnerIdentity } from '@/lib/auth/authorization';
 import { recordOperationalAudit } from '@/lib/audit/operations';
@@ -71,6 +72,8 @@ export async function POST(req: Request) {
     if (session.role !== 'admin' && session.role !== 'partner') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
     }
+    const limited = await enforceApiRateLimit(req, 'vehicles-create', session.uid, 30, 900);
+    if (limited) return limited;
     if (session.role === 'partner' && !session.ownerPan) {
       return NextResponse.json({ error: 'Partner account is not linked to a fleet.' }, { status: 403 });
     }
@@ -122,6 +125,8 @@ export async function PATCH(req: Request) {
     if (session.role !== 'admin') {
       return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
     }
+    const limited = await enforceApiRateLimit(req, 'vehicles-patch', session.uid, 60, 900);
+    if (limited) return limited;
     const body = (await req.json()) as {
       id: string;
       tds_declaration_signed?: boolean;
@@ -143,6 +148,7 @@ export async function PATCH(req: Request) {
       entityType: 'vehicle',
       entityId: updated.id,
       details: {
+        tdsDeclarationSigned: body.tds_declaration_signed ?? null,
         rcVerified: body.rc_verified_mparivahan ?? null,
         compliant: body.bs6_ncr_compliant ?? null,
         blacklisted: body.is_blacklisted ?? null,

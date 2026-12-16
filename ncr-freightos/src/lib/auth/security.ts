@@ -19,6 +19,12 @@ function hashIdentifier(value: string): string {
     .digest('hex');
 }
 
+export function safeEqualString(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
 export function getRequestAddress(req: Request): string {
   return (
     req.headers.get('x-real-ip')?.trim() ||

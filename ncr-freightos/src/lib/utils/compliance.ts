@@ -95,6 +95,16 @@ export function validateIfsc(ifsc: string): boolean {
   return /^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc.trim().toUpperCase());
 }
 
+/** Local format check only (12 numeric digits). Does NOT verify Part-B on ewaybillgst.gov.in. */
+export function validateEwayBillFormat(ewayBillNo: string): boolean {
+  return /^\d{12}$/.test(ewayBillNo.trim());
+}
+
+/** Local format check only (4-32 uppercase alphanumeric or hyphen chars). */
+export function validateBoltSealFormat(sealNo: string): boolean {
+  return /^[A-Z0-9-]{4,32}$/.test(sealNo.trim().toUpperCase());
+}
+
 /**
  * Checks Section 393(4) [erstwhile 194C(6)] sub-contractor compliance guardrail:
  * Collect PAN + signed declaration before crossing ₹30,000 single or ₹1,00,000 annual payments.

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getServerSession } from '@/lib/auth/session';
 import { createClientLocation, listClientLocations } from '@/lib/data/repository';
@@ -36,6 +37,8 @@ export async function POST(req: Request) {
   if (session?.role !== 'client' || !session.clientId) {
     return NextResponse.json({ error: 'Client access required.' }, { status: 403 });
   }
+  const limited = await enforceApiRateLimit(req, 'client-locations', session.uid, 20, 900);
+  if (limited) return limited;
   try {
     const parsed = createLocationSchema.safeParse(await req.json());
     if (!parsed.success) {

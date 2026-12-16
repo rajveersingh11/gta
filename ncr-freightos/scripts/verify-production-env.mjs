@@ -45,5 +45,72 @@ assert.ok(
     SUPABASE_SERVICE_ROLE_KEY: ' ',
   }).some((issue) => issue.startsWith('SUPABASE_SERVICE_ROLE_KEY'))
 );
+assert.ok(
+  validateProductionEnvironment({
+    ...validEnvironment,
+    ENABLE_DEMO_AUTH: 'true',
+  }).some((issue) => issue.startsWith('ENABLE_DEMO_AUTH'))
+);
+assert.ok(
+  validateProductionEnvironment({
+    ...validEnvironment,
+    ADMIN_INVITE_CODE: 'NCR-ADMIN-2026',
+  }).some((issue) => issue.startsWith('ADMIN_INVITE_CODE'))
+);
+assert.ok(
+  validateProductionEnvironment({
+    ...validEnvironment,
+    ADMIN_INVITE_CODE: 'short',
+  }).some((issue) => issue.startsWith('ADMIN_INVITE_CODE'))
+);
+assert.deepEqual(
+  validateProductionEnvironment({
+    ...validEnvironment,
+    ADMIN_INVITE_CODE: 'prod-invite-code-1234',
+  }),
+  []
+);
+assert.ok(
+  validateProductionEnvironment({
+    ...validEnvironment,
+    CASHFREE_PAYOUT_CLIENT_ID: 'cf-id',
+  }).some((issue) => issue.startsWith('Cashfree configuration'))
+);
+assert.ok(
+  validateProductionEnvironment({
+    ...validEnvironment,
+    CASHFREE_PAYOUT_CLIENT_ID: 'cf-id',
+    CASHFREE_PAYOUT_CLIENT_SECRET: 'cf-secret',
+    CASHFREE_WEBHOOK_SECRET: 'cf-webhook',
+    CASHFREE_ENV: 'SANDBOX',
+  }).some((issue) => issue.startsWith('CASHFREE_ENV'))
+);
+assert.deepEqual(
+  validateProductionEnvironment({
+    ...validEnvironment,
+    CASHFREE_PAYOUT_CLIENT_ID: 'cf-id',
+    CASHFREE_PAYOUT_CLIENT_SECRET: 'cf-secret',
+    CASHFREE_WEBHOOK_SECRET: 'cf-webhook',
+    CASHFREE_ENV: 'PRODUCTION',
+  }),
+  []
+);
+assert.ok(
+  validateProductionEnvironment({
+    ...validEnvironment,
+    NOTIFICATION_PROVIDER_URL: 'http://insecure.example/send',
+    NOTIFICATION_PROVIDER_TOKEN: 'tok',
+    NOTIFICATION_CRON_SECRET: 'short',
+  }).some((issue) => issue.startsWith('NOTIFICATION_PROVIDER_URL'))
+);
+assert.deepEqual(
+  validateProductionEnvironment({
+    ...validEnvironment,
+    NOTIFICATION_PROVIDER_URL: 'https://notify.example/send',
+    NOTIFICATION_PROVIDER_TOKEN: 'tok',
+    NOTIFICATION_CRON_SECRET: 'cron-secret-with-at-least-24-chars',
+  }),
+  []
+);
 
 console.log('Production environment validation checks passed.');

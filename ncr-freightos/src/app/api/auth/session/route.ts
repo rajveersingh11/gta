@@ -49,6 +49,7 @@ export async function POST(req: Request) {
     if (body.idToken) {
       const verified = await verifyFirebaseIdToken(body.idToken);
       if (!verified) {
+        await recordAuthEvent(req, 'SESSION_CREATE', 'FAILURE', 'firebase-token');
         return NextResponse.json(
           { error: 'Invalid Firebase ID token' },
           { status: 401 }
@@ -116,6 +117,7 @@ export async function POST(req: Request) {
       }
     } else if (body.demoRole) {
       if (process.env.NODE_ENV === 'production' || process.env.ENABLE_DEMO_AUTH !== 'true') {
+        await recordAuthEvent(req, 'SESSION_CREATE', 'FAILURE', `demo:${body.demoRole}`);
         return NextResponse.json(
           { error: 'Demo role switching is disabled in this environment.' },
           { status: 403 }
@@ -152,9 +154,17 @@ export async function POST(req: Request) {
   }
 }
 
-export async function DELETE() {
+export async function DELETE(req: Request) {
+  const session = await getServerSession();
   const cookieStore = await cookies();
   await revokeSessionToken(cookieStore.get(SESSION_COOKIE)?.value);
+  await recordAuthEvent(
+    req,
+    'LOGOUT',
+    'SUCCESS',
+    session?.email || session?.phone || session?.uid || 'session-logout',
+    session || undefined
+  );
   const res = NextResponse.json({ ok: true });
   clearSessionCookie(res);
   return res;

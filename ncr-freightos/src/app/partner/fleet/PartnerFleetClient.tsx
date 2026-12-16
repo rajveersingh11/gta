@@ -110,7 +110,7 @@ export function PartnerFleetClient({
           owner_phone: ownerPhone,
           bank_account_no: bankAccountNo,
           bank_ifsc: bankIfsc,
-          tds_declaration_signed: true,
+          tds_declaration_signed: false,
           rc_verified_mparivahan: rcOk,
           bs6_ncr_compliant: true,
         }),
@@ -245,7 +245,7 @@ export function PartnerFleetClient({
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 font-bold text-rose-800">
-                      <ShieldAlert className="h-3 w-3" /> Sign Sec 393(4)
+                      <ShieldAlert className="h-3 w-3" /> Sec 393(4) Pending
                     </span>
                   )}
                 </div>

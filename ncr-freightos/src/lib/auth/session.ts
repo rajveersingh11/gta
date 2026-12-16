@@ -232,6 +232,9 @@ export function buildDemoSession(
   role: UserRole,
   overrides?: Partial<SessionContext>
 ): SessionContext {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Demo sessions cannot be created in production.');
+  }
   const base: Record<UserRole, SessionContext> = {
     admin: {
       role: 'admin',
