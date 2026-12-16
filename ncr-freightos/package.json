@@ -10,6 +10,7 @@
     "lint": "eslint",
     "check:production-env": "node scripts/check-production-env.mjs",
     "verify:config": "node scripts/verify-production-env.mjs",
+    "verify:migrations": "node scripts/verify-migrations.mjs",
     "verify:app": "node scripts/verify-app.mjs",
     "media:generate": "node scripts/generate-flow-assets.mjs",
     "media:optimize": "node scripts/optimize-flow-videos.mjs",

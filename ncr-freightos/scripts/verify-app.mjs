@@ -1231,6 +1231,18 @@ async function run() {
     assert.equal(dupResolve.res.status, 409);
     console.log('✓ Wave C: Recurring Bookings, Locations, Invoice Disputes & Exceptions verified');
 
+    // 13. Wave D: Health readiness endpoint & headers
+    const healthRes = await fetchText('/api/health');
+    assert.equal(healthRes.res.status, 200, `GET /api/health failed: ${healthRes.text}`);
+    assert.ok(healthRes.res.headers.get('x-request-id'), 'Expected x-request-id on /api/health');
+    assert.equal(healthRes.res.headers.get('cache-control'), 'no-store');
+    const healthJson = JSON.parse(healthRes.text);
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.status, 'healthy');
+    assert.equal(healthJson.mode, 'SANDBOX');
+    assert.equal(healthJson.secret, undefined);
+    console.log('✓ Wave D: /api/health readiness probe & headers verified');
+
     console.log('\nALL AUTH, STORAGE, HALTING, WEBSITE, AND PORTAL CHECKS PASSED!');
   } finally {
     const storageDir = path.join(process.cwd(), '.data', 'storage');

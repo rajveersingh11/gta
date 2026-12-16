@@ -3,6 +3,7 @@
 ## Authentication
 
 - Run `npm run check:production-env` before starting the production server; it validates `SESSION_SECRET`, HTTPS `APP_ORIGIN`, HTTPS `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, rejects `ENABLE_DEMO_AUTH=true` and weak/default `ADMIN_INVITE_CODE`, and enforces all-or-nothing Cashfree and notification groups whenever any variable in those groups is set (without printing secret values).
+- Provision the first production administrator via `node scripts/bootstrap-admin.mjs` (set `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_NAME`, `BOOTSTRAP_ADMIN_PASSWORD` temporarily; run `--dry-run` first to verify). Clear `BOOTSTRAP_ADMIN_PASSWORD` afterwards and disable/rotate `ADMIN_INVITE_CODE` if public admin signup is not needed.
 - Set a unique high-entropy `SESSION_SECRET`.
 - Set `ENABLE_DEMO_AUTH=false`.
 - Set `APP_ORIGIN` to the canonical HTTPS origin; all mutating `/api/*` requests are origin-checked, except signed webhooks.
@@ -36,6 +37,7 @@
 - Apply `supabase/migrations/018_eta_metadata_and_account_change_fixes.sql`.
 - Apply `supabase/migrations/019_recurring_bookings_and_location_defaults.sql`.
 - Apply `supabase/migrations/020_invoice_disputes.sql`.
+- Run `npm run verify:migrations` before applying SQL changes to verify sequential numbering, RLS, and `anon`/`authenticated` revokes.
 - Review and schedule jobs from `supabase/cron-schedule.sql` (`pg_cron`, optional `pg_net`).
 - Verify client account and invoice changes remain pending until an administrator approves them; invoice changes must update only the selected client-owned trip and reject duplicate invoice numbers.
 - Confirm Supabase storage buckets and signed URL policies.
@@ -43,7 +45,7 @@
 - Confirm anon/authenticated database roles cannot access private operational tables; application APIs must continue to apply their explicit tenant scoping before using service-role queries.
 - Confirm operational audit events are searchable and define retention/access review.
 - Review the configured limits for trip creation, uploads, reconciliation, fleet writes, cancellation, and client correction requests against observed production traffic.
-- Configure database backups and restore testing.
+- Configure database backups and restore testing per [`docs/BACKUP_AND_RESTORE_RUNBOOK.md`](./BACKUP_AND_RESTORE_RUNBOOK.md).
 - Schedule `SELECT purge_expired_driver_locations();` at least hourly using the deployed Supabase scheduler. Verify that locations are deleted after trip completion or consent expiry.
 - Schedule `SELECT purge_expired_auth_rate_limits();` daily and verify expired limiter buckets are removed.
 
@@ -68,6 +70,7 @@
 
 ## Validation
 
+- Run `npm run verify:migrations`.
 - Run `npm run lint`.
 - Run `npm run build`.
 - Run `npm run verify:app`.
@@ -109,6 +112,7 @@
 
 ### Post-Deploy Verification
 
+- Confirm `GET /api/health` returns `200` with `"mode": "SUPABASE"` and `"status": "healthy"`.
 - Confirm unauthenticated `GET /api/firm-settings` returns `401` and `GET /api/trips` returns `401`.
 - Confirm `GET /api/track?lr=GTA/26-27/0001` (or live LR) returns no financial/owner PII.
 - Confirm `PATCH /api/firm-settings` writes a `FIRM_SETTINGS_UPDATED` row with redacted details in `/admin/audit`.

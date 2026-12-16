@@ -45,6 +45,9 @@ jobs:
       - name: Verify production configuration checks
         run: npm run verify:config
 
+      - name: Verify SQL migrations and RLS policies
+        run: npm run verify:migrations
+
       - name: Build
         run: npm run build
 

@@ -47,6 +47,11 @@ async function run() {
     const unauthorized = await mobileCtx.request.get(`${BASE_URL}/api/trips`);
     assert.equal(unauthorized.status(), 401);
 
+    const healthRes = await mobileCtx.request.get(`${BASE_URL}/api/health`);
+    assert.equal(healthRes.status(), 200, 'Expected 200 for /api/health');
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.ok, true);
+
     // PWA manifest, service worker & PNG icons
     for (const asset of [
       '/manifest.json',

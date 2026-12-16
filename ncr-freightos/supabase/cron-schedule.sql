@@ -1,5 +1,5 @@
 -- NCR FreightOS — Supabase pg_cron Schedule Reference
--- Run manually in the Supabase SQL Editor AFTER applying migrations 001–018
+-- Run manually in the Supabase SQL Editor AFTER applying migrations 001–020
 -- and enabling the pg_cron (and optionally pg_net) extensions.
 
 -- 1. Hourly purge of expired/completed trip driver locations and consents
@@ -34,3 +34,7 @@ SELECT cron.schedule(
 --   );
 --   $$
 -- );
+
+-- 4. Optional: Recurring booking templates are triggered manually via "Create Trip Now"
+--    in /client/recurring (duplicate-run guarded by UNIQUE (recurring_template_id, trip_date)).
+--    If you later add a cron trigger endpoint, schedule it here using pg_net with a dedicated secret.
