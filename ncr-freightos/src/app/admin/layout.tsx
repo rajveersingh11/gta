@@ -47,7 +47,7 @@ export default async function AdminLayout({
 
       <div className="flex flex-1 flex-col lg:flex-row">
         <aside className="w-full shrink-0 bg-[#24211f] text-stone-100 lg:w-64 lg:min-h-[calc(100vh-36px)]">
-          <div className="border-b border-stone-800 p-5">
+          <div className="hidden border-b border-stone-800 p-5 lg:block">
             <Link href="/" className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#e85d3f] text-white">
                 <Truck className="h-5 w-5" />
@@ -69,7 +69,11 @@ export default async function AdminLayout({
             </div>
           </div>
 
-          <AdminSidebarNav items={navItems} />
+          <AdminSidebarNav
+            items={navItems}
+            firmTradeName={firm.trade_name}
+            firmGstin={firm.gstin}
+          />
 
           <div className="hidden border-t border-stone-800 p-4 text-[11px] text-stone-400 lg:block">
             <Link
@@ -81,7 +85,7 @@ export default async function AdminLayout({
           </div>
         </aside>
 
-        <main className="flex-1 overflow-x-hidden p-4 sm:p-6">{children}</main>
+        <main className="min-w-0 flex-1 p-3 sm:p-6">{children}</main>
       </div>
     </div>
   );

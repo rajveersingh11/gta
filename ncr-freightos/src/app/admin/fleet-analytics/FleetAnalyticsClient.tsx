@@ -262,6 +262,9 @@ export function FleetAnalyticsClient() {
         </p>
       )}
 
+      <p className="font-mono text-[10px] font-semibold uppercase text-stone-500 md:hidden">
+        Swipe table horizontally to see all vehicle metrics ↔
+      </p>
       <div className="overflow-x-auto rounded-xl border border-stone-200 bg-white">
         <table className="w-full min-w-[800px] text-left text-xs">
           <thead className="bg-stone-50 text-[10px] uppercase text-stone-500">
@@ -395,7 +398,10 @@ export function FleetAnalyticsClient() {
             ))}
           </div>
         )}
-        <div className="overflow-x-auto rounded-xl border border-stone-200 bg-white">
+        <p className="font-mono text-[10px] font-semibold uppercase text-stone-500 md:hidden">
+        Swipe table horizontally to see all vehicle metrics ↔
+      </p>
+      <div className="overflow-x-auto rounded-xl border border-stone-200 bg-white">
           <table className="w-full min-w-[820px] text-left text-xs">
             <thead className="bg-stone-50 text-[10px] uppercase text-stone-500">
               <tr><th className="p-3">Date</th><th className="p-3">Trip</th><th className="p-3">Category</th><th className="p-3">Description</th><th className="p-3">Amount</th><th className="p-3">Status</th><th className="p-3">Evidence</th><th className="p-3">Actions</th></tr>

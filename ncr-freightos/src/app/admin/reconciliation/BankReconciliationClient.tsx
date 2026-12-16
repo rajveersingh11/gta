@@ -296,6 +296,9 @@ export function BankReconciliationClient() {
         </button>
       </div>
 
+      <p className="font-mono text-[10px] font-semibold uppercase text-stone-500 md:hidden">
+        Swipe table horizontally to inspect matches ↔
+      </p>
       <div className="overflow-x-auto rounded-xl border border-stone-200 bg-white">
         <table className="w-full min-w-[1050px] text-left text-xs">
           <thead className="bg-stone-50 text-[10px] uppercase text-stone-500">

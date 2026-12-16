@@ -282,7 +282,7 @@ export function ClientBookView({
               <button
                 type="button"
                 onClick={() => setShowLocationEditor((open) => !open)}
-                className="mt-1 text-[11px] font-bold text-[#a83b27] underline"
+                className="mt-1 inline-flex min-h-[32px] items-center text-[11px] font-bold text-[#a83b27] underline"
               >
                 {showLocationEditor ? 'Cancel adding location' : 'Add saved pickup location'}
               </button>

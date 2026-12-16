@@ -607,7 +607,7 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
   const unloadedLabel = formatShortTime(trip.unloaded_at);
 
   return (
-    <div className="space-y-4 pb-24 print:pb-0">
+    <div className="space-y-4 pb-[calc(6rem+env(safe-area-inset-bottom))] print:pb-0">
       {/* High-Contrast Cab Summary Header */}
       <div className="rounded-2xl border border-stone-800 bg-[#24211f] p-4 shadow-lg print:hidden">
         <div className="flex flex-wrap items-start justify-between gap-2">

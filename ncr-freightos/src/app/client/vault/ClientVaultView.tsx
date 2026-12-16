@@ -94,7 +94,7 @@ export function ClientVaultView({
                     <button
                       type="button"
                       onClick={() => downloadTdsDeclarationPdf(firm, client)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#24211f] px-3 py-1.5 text-[11px] font-bold text-[#f4d06f]"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#24211f] px-3 py-2 text-[11px] font-bold text-[#f4d06f]"
                     >
                       <Download className="h-3 w-3" /> Download Declaration PDF (Unsigned)
                     </button>
@@ -103,7 +103,7 @@ export function ClientVaultView({
                       href={signedUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#24211f] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-stone-800"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#24211f] px-3 py-2 text-[11px] font-bold text-white hover:bg-stone-800"
                     >
                       <Download className="h-3 w-3 text-[#f4d06f]" /> Download / View File
                     </a>

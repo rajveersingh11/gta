@@ -111,11 +111,11 @@ export function ClientShipmentsView({ bundles }: { bundles: TripBundle[] }) {
             />
 
             {/* 5-Step Shipment Milestone Stepper */}
-            <div className="mt-4 grid grid-cols-5 gap-2">
+            <div className="mt-4 grid grid-cols-5 gap-1 sm:gap-2">
               {MILESTONES.map((m, idx) => {
                 const reached = m.statuses.includes(b.trip.pod_status);
                 return (
-                  <div key={m.label} className="text-center">
+                  <div key={m.label} className="min-w-0 text-center">
                     <div
                       className={`mx-auto flex h-6 w-6 items-center justify-center rounded-full font-mono text-[10px] font-bold ${
                         reached
@@ -126,7 +126,7 @@ export function ClientShipmentsView({ bundles }: { bundles: TripBundle[] }) {
                       {reached ? '✓' : idx + 1}
                     </div>
                     <div
-                      className={`mt-1 text-[10px] font-semibold ${
+                      className={`mt-1 break-words text-[9px] font-semibold leading-tight sm:text-[10px] ${
                         reached ? 'text-[#24211f]' : 'text-stone-400'
                       }`}
                     >

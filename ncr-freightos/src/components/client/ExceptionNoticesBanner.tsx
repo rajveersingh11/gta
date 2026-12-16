@@ -56,7 +56,7 @@ export function ExceptionNoticesBanner() {
           <a
             key={notice.id}
             href={`#trip-${notice.tripId}`}
-            className={`flex items-start gap-2 rounded-xl border bg-white px-3 py-2 text-xs transition hover:border-[#e85d3f] ${
+            className={`flex min-w-0 items-start gap-2 overflow-hidden rounded-xl border bg-white px-3 py-2.5 text-xs transition hover:border-[#e85d3f] ${
               notice.severity === 'high'
                 ? 'border-red-300'
                 : notice.severity === 'medium'
@@ -73,14 +73,14 @@ export function ExceptionNoticesBanner() {
                     : 'text-stone-500'
               }`}
             />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5 font-bold text-[#24211f]">
                 <span className="font-mono text-[11px] text-[#e85d3f]">
                   {notice.lrNumber}
                 </span>
-                <span>{notice.title}</span>
+                <span className="break-words">{notice.title}</span>
               </div>
-              <p className="mt-0.5 truncate text-[11px] text-stone-600">
+              <p className="mt-0.5 line-clamp-2 break-words text-[11px] text-stone-600">
                 {notice.detail}
               </p>
             </div>

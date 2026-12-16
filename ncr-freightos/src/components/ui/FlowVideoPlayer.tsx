@@ -73,7 +73,7 @@ export function FlowVideoPlayer({
   }
 
   return (
-    <div className={`relative overflow-hidden bg-stone-900 ${asset.aspectClass} ${className}`}>
+    <div className={`relative w-full min-w-0 max-w-full overflow-hidden bg-stone-900 ${asset.aspectClass} ${className}`}>
       {showFallbackImage ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img

@@ -379,6 +379,9 @@ export function ClientInvoiceHistory({
         </div>
       </form>
 
+      <p className="font-mono text-[10px] font-semibold uppercase text-stone-500 md:hidden">
+        Swipe table horizontally to see all billing columns ↔
+      </p>
       <div className="overflow-x-auto rounded-2xl border border-stone-200 bg-white shadow-sm">
         <table className="w-full min-w-[960px] text-left text-xs">
           <thead className="bg-stone-100 text-[10px] uppercase text-stone-600">
@@ -452,7 +455,7 @@ export function ClientInvoiceHistory({
                           setDisputeReason('');
                           setDisputeError('');
                         }}
-                        className="rounded-lg border border-stone-300 px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:border-[#e85d3f] hover:text-[#24211f]"
+                        className="inline-flex min-h-[34px] items-center rounded-lg border border-stone-300 px-3 py-1.5 text-[11px] font-semibold text-stone-700 hover:border-[#e85d3f] hover:text-[#24211f]"
                       >
                         Raise Dispute
                       </button>

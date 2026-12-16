@@ -35,11 +35,11 @@ export default async function ServicesPage() {
 
       <main className="mx-auto w-full max-w-7xl flex-1 space-y-12 px-4 py-12 sm:px-6">
         {/* Waterproof Container Standard Showcase */}
-        <div className="grid items-center gap-6 rounded-2xl border border-stone-200 bg-white p-6 lg:grid-cols-12">
-          <div className="overflow-hidden rounded-2xl border border-stone-200 lg:col-span-5">
+        <div className="grid items-center gap-6 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6 lg:grid-cols-12">
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-stone-200 lg:col-span-5">
             <FlowVideoPlayer asset={FLOW_MEDIA_ASSETS['leak-test-sop']} />
           </div>
-          <div className="space-y-2.5 lg:col-span-7">
+          <div className="min-w-0 space-y-2.5 lg:col-span-7">
             <div className="font-mono text-xs font-bold uppercase text-[#e85d3f]">
               100% WEATHERPROOF STANDARD
             </div>

@@ -49,39 +49,41 @@ export function PublicHomeClient({
       <PublicNavbar firm={firm} session={session} />
 
       {/* Business Hero */}
-      <section className="border-b border-stone-800 bg-[#24211f] px-4 py-12 text-white sm:px-6 sm:py-16">
-        <div className="mx-auto grid max-w-7xl items-center gap-10 lg:grid-cols-12">
-          <div className="lg:col-span-6">
-            <div className="inline-flex items-center gap-2 rounded-full border border-stone-700 bg-stone-900 px-3.5 py-1 font-mono text-xs font-semibold text-[#f4d06f]">
-              <Clock className="h-3.5 w-3.5 text-[#e85d3f]" />
-              2–4 HR NCR VEHICLE PLACEMENT • BACKUP SPOT GTA
+      <section className="border-b border-stone-800 bg-[#24211f] px-4 py-10 text-white sm:px-6 sm:py-16">
+        <div className="mx-auto grid max-w-7xl items-center gap-8 lg:grid-cols-12 lg:gap-10">
+          <div className="min-w-0 lg:col-span-6">
+            <div className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-stone-700 bg-stone-900 px-3 py-1 font-mono text-[10px] font-semibold leading-snug text-[#f4d06f] sm:gap-2 sm:px-3.5 sm:text-xs">
+              <Clock className="h-3.5 w-3.5 shrink-0 text-[#e85d3f]" />
+              <span className="min-w-0 break-words">
+                2–4 HR NCR VEHICLE PLACEMENT • BACKUP SPOT GTA
+              </span>
             </div>
             <h1 className="mt-5 text-3xl font-extrabold leading-tight tracking-tight sm:text-5xl">
               Zero-Failure Closed Containers for Delhi NCR Factories.
             </h1>
-            <p className="mt-4 text-base leading-relaxed text-stone-300">
+            <p className="mt-4 text-sm leading-relaxed text-stone-300 sm:text-base">
               When primary contract transporters fail during urgent dispatches or the
               month-end billing rush (24th–31st), {firm.trade_name} places verified 14ft, 17ft,
               20ft, and 32ft SXL/MXL waterproof container trucks at your factory gate with
               mParivahan KYC, numbered Bolt Seals, 5% GST RCM, and 0% TDS.
             </p>
 
-            <div className="mt-7 flex flex-wrap gap-3">
+            <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
               <a
                 href="#quote-section"
-                className="inline-flex items-center gap-2 rounded-xl bg-[#e85d3f] px-5 py-3 text-sm font-extrabold text-white shadow-lg hover:bg-[#d14c30]"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#e85d3f] px-5 py-3 text-sm font-extrabold text-white shadow-lg hover:bg-[#d14c30] sm:w-auto"
               >
                 Get 10-Min Spot Rate <ArrowRight className="h-4 w-4" />
               </a>
               <Link
                 href="/track"
-                className="inline-flex items-center gap-2 rounded-xl border border-stone-600 px-5 py-3 text-sm font-bold text-stone-200 hover:border-[#f4d06f] hover:text-[#f4d06f]"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-stone-600 px-5 py-3 text-sm font-bold text-stone-200 hover:border-[#f4d06f] hover:text-[#f4d06f] sm:w-auto"
               >
                 <Search className="h-4 w-4" /> Track Consignment (LR)
               </Link>
               <Link
                 href="/signup?portal=partner"
-                className="inline-flex items-center gap-2 rounded-xl bg-[#f4d06f] px-5 py-3 text-sm font-extrabold text-[#24211f] hover:bg-amber-300"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#f4d06f] px-5 py-3 text-sm font-extrabold text-[#24211f] hover:bg-amber-300 sm:w-auto"
               >
                 <Truck className="h-4 w-4" /> Attach Your Truck
               </Link>
@@ -108,11 +110,11 @@ export function PublicHomeClient({
           </div>
 
           {/* Hero Logistics Video / Fallback Photography */}
-          <div className="lg:col-span-6">
+          <div className="min-w-0 lg:col-span-6">
             <div className="relative overflow-hidden rounded-3xl border border-stone-700 bg-stone-900 shadow-lg">
               <FlowVideoPlayer
                 asset={FLOW_MEDIA_ASSETS['hero-dispatch']}
-                className="h-[320px] w-full sm:h-[380px]"
+                className="w-full"
               />
               <div className="border-t border-stone-800 bg-[#181614] px-5 py-3.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -175,7 +177,7 @@ export function PublicHomeClient({
       <section id="quote-section" className="mx-auto max-w-7xl px-4 py-14 sm:px-6">
         <div className="grid gap-8 lg:grid-cols-12">
           {/* Left: Estimator */}
-          <div className="lg:col-span-5 rounded-3xl border border-stone-800 bg-[#24211f] p-6 text-white shadow-lg">
+          <div className="min-w-0 lg:col-span-5 rounded-3xl border border-stone-800 bg-[#24211f] p-5 text-white shadow-lg sm:p-6">
             <div className="font-mono text-[11px] font-bold uppercase text-[#f4d06f]">
               BENCHMARK SPOT FTL CALCULATOR
             </div>
@@ -265,7 +267,7 @@ export function PublicHomeClient({
           </div>
 
           {/* Right: Live Quote & Vendor Packet Request Form */}
-          <div className="lg:col-span-7">
+          <div className="min-w-0 lg:col-span-7">
             <QuoteInquiryForm firm={firm} />
           </div>
         </div>
@@ -317,17 +319,17 @@ export function PublicHomeClient({
       {/* Security & Compliance Showcase with Flow Video + Fallback */}
       <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6">
         <div className="grid items-center gap-8 lg:grid-cols-12">
-          <div className="lg:col-span-6">
+          <div className="min-w-0 lg:col-span-6">
             <div className="overflow-hidden rounded-3xl border border-stone-200 bg-white shadow-lg">
               <FlowVideoPlayer
                 asset={FLOW_MEDIA_ASSETS['bolt-seal-sop']}
-                className="h-[300px] w-full sm:h-[340px]"
+                className="w-full"
               />
             </div>
           </div>
 
-          <div className="lg:col-span-6 space-y-4">
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 font-mono text-xs font-bold text-emerald-900">
+          <div className="min-w-0 lg:col-span-6 space-y-4">
+            <div className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 font-mono text-[10px] font-bold text-emerald-900 sm:text-xs">
               <ShieldCheck className="h-4 w-4" /> ZERO-THEFT &amp; GST AUDIT READY
             </div>
             <h2 className="text-2xl font-extrabold text-[#24211f] sm:text-3xl">

@@ -24,6 +24,17 @@ async function launchBrowser() {
   throw new Error(`No supported browser is available. ${failures.join(' | ')}`);
 }
 
+async function assertNoHorizontalOverflow(page, label) {
+  const { scrollWidth, clientWidth } = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+  assert.ok(
+    scrollWidth <= clientWidth + 1,
+    `Horizontal overflow on ${label}: scrollWidth=${scrollWidth} clientWidth=${clientWidth}`
+  );
+}
+
 async function run() {
   const browser = await launchBrowser();
   const pageErrors = [];
@@ -35,8 +46,16 @@ async function run() {
 
     await mobilePage.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
     await assert.doesNotReject(() => mobilePage.getByRole('heading', { level: 1 }).waitFor());
+    await assertNoHorizontalOverflow(mobilePage, '390px /');
+    await mobilePage.getByRole('button', { name: /Open navigation menu/i }).click();
+    await mobilePage.getByRole('button', { name: /Close navigation menu/i }).click();
+
+    await mobilePage.setViewportSize({ width: 320, height: 568 });
+    await assertNoHorizontalOverflow(mobilePage, '320px /');
+    await mobilePage.setViewportSize({ width: 390, height: 844 });
 
     await mobilePage.goto(`${BASE_URL}/track`, { waitUntil: 'networkidle' });
+    await assertNoHorizontalOverflow(mobilePage, '390px /track');
     await mobilePage.getByPlaceholder(/GTA\/26-27/i).fill('GTA/26-27/0001');
     await mobilePage.getByRole('button', { name: /Track Consignment/i }).click();
     await mobilePage.getByText('GTA/26-27/0001').waitFor({ state: 'visible' });
@@ -76,7 +95,23 @@ async function run() {
       { waitUntil: 'networkidle' }
     );
     await mobilePage.getByText('GTA/26-27/0002').first().waitFor({ state: 'visible' });
+    await assertNoHorizontalOverflow(mobilePage, '390px /driver/trip');
     await mobileCtx.close();
+
+    // 1b. Client mobile overflow check at 320px/390px
+    const clientMobileCtx = await browser.newContext({ viewport: { width: 320, height: 568 } });
+    const clientMobilePage = await clientMobileCtx.newPage();
+    clientMobilePage.on('pageerror', (err) => pageErrors.push(err.message));
+    const clientMobileLogin = await clientMobileCtx.request.post(`${BASE_URL}/api/auth/login`, {
+      headers: { Origin: BASE_URL },
+      data: { email: 'client@apexauto.in', password: 'Client@123', portalRole: 'client' },
+    });
+    assert.equal(clientMobileLogin.status(), 200);
+    for (const route of ['/client/shipments', '/client/invoices', '/client/recurring']) {
+      await clientMobilePage.goto(`${BASE_URL}${route}`, { waitUntil: 'networkidle' });
+      await assertNoHorizontalOverflow(clientMobilePage, `320px ${route}`);
+    }
+    await clientMobileCtx.close();
 
     // 2. Desktop Client login, booking/invoices & admin boundary check
     const clientCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });

@@ -172,6 +172,9 @@ export function UsersAdminClient({ currentUserId }: { currentUserId: string }) {
       {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
       {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
 
+      <p className="font-mono text-[10px] font-semibold uppercase text-stone-500 md:hidden">
+        Swipe table horizontally to view actions ↔
+      </p>
       <div className="overflow-x-auto rounded-xl border border-stone-200 bg-white">
         <table className="w-full min-w-[860px] text-left text-xs">
           <thead className="border-b border-stone-200 bg-stone-50 text-[10px] uppercase text-stone-500">
@@ -260,7 +263,7 @@ export function UsersAdminClient({ currentUserId }: { currentUserId: string }) {
                               reason: reasons[user.id] || undefined,
                             })
                           }
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-bold text-white disabled:opacity-50 ${
+                          className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1.5 font-bold text-white disabled:opacity-50 ${
                             isActive ? 'bg-rose-700 hover:bg-rose-800' : 'bg-emerald-700 hover:bg-emerald-800'
                           }`}
                         >
@@ -272,7 +275,7 @@ export function UsersAdminClient({ currentUserId }: { currentUserId: string }) {
                         type="button"
                         disabled={isBusy}
                         onClick={() => void revokeSessions(user.id, user.email)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1 font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
                       >
                         <LogOut className="h-3 w-3" /> Revoke Sessions
                       </button>

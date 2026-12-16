@@ -1,9 +1,9 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { ArrowRight, LogIn, Mail, Phone, ShieldCheck, Truck } from 'lucide-react';
+import { ArrowRight, LogIn, Mail, Menu, Phone, ShieldCheck, Truck, X } from 'lucide-react';
 import { FirmSettings, SessionContext } from '@/types/freight';
 
 const NAV_LINKS = [
@@ -22,6 +22,16 @@ export function PublicNavbar({
   session: SessionContext | null;
 }) {
   const pathname = usePathname();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [menuOpen]);
 
   const portalMap = {
     admin: '/admin/dispatch',
@@ -33,22 +43,23 @@ export function PublicNavbar({
   return (
     <div className="sticky top-0 z-40">
       {/* Top Dispatch Utility Strip */}
-      <div className="border-b border-stone-800 bg-[#181614] px-4 py-1.5 text-[11px] text-stone-300">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-3">
+      <div className="border-b border-stone-800 bg-[#181614] px-4 py-1 text-[11px] text-stone-300 sm:py-1.5">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-3">
             <a
               href={`tel:${firm.ops_phone}`}
-              className="inline-flex items-center gap-1 font-mono font-semibold text-[#f4d06f] hover:underline"
+              className="inline-flex min-h-[28px] items-center gap-1 truncate font-mono font-semibold text-[#f4d06f] hover:underline sm:min-h-0"
             >
-              <Phone className="h-3 w-3" /> 24×7 Dispatch: {firm.ops_phone}
+              <Phone className="h-3 w-3 shrink-0" />
+              <span className="truncate">24×7 Dispatch: {firm.ops_phone}</span>
             </a>
-            <span className="hidden text-stone-500 sm:inline">|</span>
-            <span className="hidden sm:inline">
+            <span className="hidden text-stone-500 md:inline">|</span>
+            <span className="hidden md:inline">
               GSTIN: <strong className="font-mono text-stone-200">{firm.gstin}</strong> • 5%
               RCM (SAC {firm.sac_code}) • 0% TDS Sec 393(4)
             </span>
           </div>
-          <div className="flex items-center gap-3 font-semibold">
+          <div className="hidden items-center gap-3 font-semibold sm:flex">
             <Link href="/signup?portal=partner" className="text-stone-300 hover:text-[#f4d06f]">
               Attach Your Truck
             </Link>
@@ -62,22 +73,22 @@ export function PublicNavbar({
 
       {/* Main Public Business Header */}
       <header className="border-b border-stone-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-          <Link href="/" className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#24211f] text-[#f4d06f] shadow-sm">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6 lg:py-3.5">
+          <Link href="/" className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#24211f] text-[#f4d06f] shadow-sm sm:h-10 sm:w-10">
               <Truck className="h-5 w-5 text-[#e85d3f]" />
             </div>
-            <div>
-              <div className="text-base font-extrabold tracking-tight text-[#24211f]">
+            <div className="min-w-0">
+              <div className="truncate text-sm font-extrabold tracking-tight text-[#24211f] sm:text-base">
                 {firm.trade_name}
               </div>
-              <div className="font-mono text-[10px] font-bold uppercase text-stone-500">
+              <div className="hidden truncate font-mono text-[10px] font-bold uppercase text-stone-500 sm:block">
                 Closed-Container GTA • Delhi NCR &amp; North India
               </div>
             </div>
           </Link>
 
-          <nav className="flex flex-wrap items-center gap-1 sm:gap-2">
+          <nav className="hidden items-center gap-1 lg:flex xl:gap-2">
             {NAV_LINKS.map((item) => {
               const active = pathname === item.href;
               return (
@@ -96,7 +107,7 @@ export function PublicNavbar({
             })}
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="hidden items-center gap-2 lg:flex">
             {session ? (
               <Link
                 href={portalMap[session.role]}
@@ -121,7 +132,77 @@ export function PublicNavbar({
               </>
             )}
           </div>
+
+          <button
+            type="button"
+            aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((prev) => !prev)}
+            className="inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl border border-stone-300 bg-white text-[#24211f] hover:bg-stone-100 lg:hidden"
+          >
+            {menuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
         </div>
+
+        {menuOpen && (
+          <div className="border-t border-stone-200 bg-white px-4 pb-4 pt-2 lg:hidden">
+            <nav className="flex flex-col gap-1">
+              {NAV_LINKS.map((item) => {
+                const active = pathname === item.href;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMenuOpen(false)}
+                    className={`flex min-h-[42px] items-center rounded-xl px-3 text-sm font-bold transition ${
+                      active
+                        ? 'bg-[#24211f] text-[#f4d06f]'
+                        : 'text-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </nav>
+
+            <div className="mt-3 grid gap-2 border-t border-stone-200 pt-3 sm:grid-cols-2">
+              {session ? (
+                <Link
+                  href={portalMap[session.role]}
+                  onClick={() => setMenuOpen(false)}
+                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#e85d3f] px-4 text-xs font-extrabold text-white sm:col-span-2"
+                >
+                  My Portal ({session.role.toUpperCase()}) <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              ) : (
+                <>
+                  <Link
+                    href="/login"
+                    onClick={() => setMenuOpen(false)}
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 text-xs font-bold text-[#24211f]"
+                  >
+                    <LogIn className="h-3.5 w-3.5 text-[#e85d3f]" /> Login
+                  </Link>
+                  <Link
+                    href="/contact#quote-form"
+                    onClick={() => setMenuOpen(false)}
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#e85d3f] px-4 text-xs font-extrabold text-white"
+                  >
+                    Book / Get Quote
+                  </Link>
+                </>
+              )}
+              <Link
+                href="/signup?portal=partner"
+                onClick={() => setMenuOpen(false)}
+                className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-[#f6f4f1] px-4 text-xs font-bold text-[#24211f] sm:col-span-2"
+              >
+                Attach Your Truck
+              </Link>
+            </div>
+          </div>
+        )}
       </header>
     </div>
   );

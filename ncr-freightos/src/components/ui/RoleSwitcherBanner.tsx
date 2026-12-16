@@ -64,21 +64,24 @@ export function RoleSwitcherBanner({
   }
 
   return (
-    <div className="border-b border-stone-800 bg-[#181614] px-4 py-1.5 text-xs text-stone-200">
+    <div className="border-b border-stone-800 bg-[#181614] px-3 py-1.5 text-xs text-stone-200 sm:px-4">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
           <Link
             href="/"
-            className="inline-flex items-center gap-1 rounded bg-stone-800 px-2 py-0.5 text-[11px] font-semibold text-stone-200 hover:bg-stone-700"
+            className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-stone-800 px-2.5 py-1 text-[11px] font-semibold text-stone-200 hover:bg-stone-700"
           >
             <Globe className="h-3 w-3 text-[#f4d06f]" /> Website
           </Link>
-          <span className="inline-flex items-center gap-1 rounded bg-[#f4d06f] px-2 py-0.5 font-mono text-[10px] font-bold text-[#24211f]">
+          <span className="inline-flex min-h-[28px] items-center gap-1 rounded-md bg-[#f4d06f] px-2 py-0.5 font-mono text-[10px] font-bold text-[#24211f]">
             {isDemo ? <Sparkles className="h-3 w-3" /> : <Shield className="h-3 w-3" />}
-            {isDemo ? 'SANDBOX SESSION' : 'AUTHENTICATED'}
+            <span className="sm:hidden">{currentRole.toUpperCase()}</span>
+            <span className="hidden sm:inline">
+              {isDemo ? 'SANDBOX SESSION' : 'AUTHENTICATED'}
+            </span>
           </span>
           {displayName && (
-            <span className="font-mono text-[11px] text-stone-300">
+            <span className="hidden truncate font-mono text-[11px] text-stone-300 sm:inline">
               {displayName} ({currentRole.toUpperCase()})
             </span>
           )}
@@ -87,7 +90,7 @@ export function RoleSwitcherBanner({
         <div className="flex flex-wrap items-center gap-1.5">
           {isDemo && (
             <>
-              <span className="mr-1 inline-flex items-center gap-1 text-[11px] text-stone-400">
+              <span className="mr-0.5 hidden items-center gap-1 text-[11px] text-stone-400 md:inline-flex">
                 <UserCheck className="h-3.5 w-3.5" /> Switch:
               </span>
               {ROLE_TARGETS.map((item) => {
@@ -98,7 +101,7 @@ export function RoleSwitcherBanner({
                     type="button"
                     disabled={busy}
                     onClick={() => switchRole(item.role, item.href)}
-                    className={`rounded px-2 py-0.5 text-[11px] font-semibold transition ${
+                    className={`min-h-[32px] rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
                       active
                         ? 'bg-[#e85d3f] text-white'
                         : 'bg-stone-800 text-stone-300 hover:bg-stone-700'
@@ -114,7 +117,7 @@ export function RoleSwitcherBanner({
             type="button"
             disabled={busy}
             onClick={handleLogout}
-            className="ml-1 inline-flex items-center gap-1 rounded border border-stone-700 bg-stone-900 px-2.5 py-0.5 text-[11px] font-semibold text-stone-200 hover:border-rose-500 hover:text-rose-300"
+            className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-stone-700 bg-stone-900 px-2.5 py-1 text-[11px] font-semibold text-stone-200 hover:border-rose-500 hover:text-rose-300"
           >
             <LogOut className="h-3 w-3" /> Sign Out
           </button>

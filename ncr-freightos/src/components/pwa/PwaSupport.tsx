@@ -57,7 +57,7 @@ export function PwaSupport() {
   if (!deferredPrompt || dismissed) return null;
 
   return (
-    <div className="fixed bottom-16 right-4 z-50 flex items-center gap-2 rounded-xl border border-stone-700 bg-[#24211f] px-3 py-2 text-xs text-white shadow-md sm:bottom-4 print:hidden">
+    <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] right-4 z-50 flex items-center gap-2 rounded-xl border border-stone-700 bg-[#24211f] px-3 py-2 text-xs text-white shadow-md sm:bottom-4 print:hidden">
       <button
         type="button"
         onClick={async () => {

@@ -31,7 +31,7 @@ export default async function PartnerLayout({
   ];
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#f6f4f1] pb-20 sm:pb-6">
+    <div className="min-h-screen flex flex-col bg-[#f6f4f1] pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:pb-6">
       <RoleSwitcherBanner
         currentRole={session.role}
         displayName={session.displayName || session.phone}

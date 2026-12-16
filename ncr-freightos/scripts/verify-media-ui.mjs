@@ -132,7 +132,7 @@ async function run() {
     assert.equal(badUpload.status(), 400, 'Expected 400 for invalid MP4 header');
 
     await page.goto(`${BASE_URL}/admin/media`, { waitUntil: 'networkidle' });
-    await page.getByText('Flow Media Studio').first().waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: /Flow Media Studio/i }).waitFor({ state: 'visible' });
 
     createSyntheticMp4(tmpMp4);
     const firstFileInput = page.locator('input[type="file"][accept="video/mp4"]').first();

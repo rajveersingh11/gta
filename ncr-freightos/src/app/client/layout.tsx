@@ -39,28 +39,35 @@ export default async function ClientLayout({
         isDemo={session.isDemo}
       />
 
-      <header className="border-b border-stone-800 bg-[#24211f] px-4 py-3 text-white sm:px-6">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <Link href="/" className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#e85d3f] text-white">
+      <header className="border-b border-stone-800 bg-[#24211f] px-4 py-2.5 text-white sm:px-6 md:py-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <Link href="/" className="flex min-w-0 items-center gap-2">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#e85d3f] text-white">
                 <Building2 className="h-4 w-4" />
               </div>
-              <div>
-                <div className="text-sm font-extrabold">NCR FreightOS</div>
+              <div className="min-w-0">
+                <div className="truncate text-sm font-extrabold">NCR FreightOS</div>
                 <div className="font-mono text-[10px] text-[#f4d06f]">
-                  FACTORY CLIENT PORTAL
+                  CLIENT PORTAL
                 </div>
               </div>
             </Link>
             {activeClient && (
-              <span className="rounded-full border border-stone-700 bg-stone-900 px-3 py-1 font-mono text-[11px] text-stone-200">
+              <span className="hidden max-w-xs truncate rounded-full border border-stone-700 bg-stone-900 px-3 py-1 font-mono text-[11px] text-stone-200 md:inline-block">
                 {activeClient.company_name} • {activeClient.gstin}
               </span>
             )}
           </div>
 
-          <ClientHeaderNav items={navItems} />
+          <ClientHeaderNav
+            items={navItems}
+            companyBadge={
+              activeClient
+                ? `${activeClient.company_name} • ${activeClient.gstin}`
+                : undefined
+            }
+          />
         </div>
       </header>
 
