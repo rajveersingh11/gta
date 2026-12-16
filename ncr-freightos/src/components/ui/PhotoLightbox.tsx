@@ -21,7 +21,7 @@ export function PhotoLightbox({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative max-h-[90vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-stone-700 bg-[#24211f] shadow-2xl"
+        className="relative max-h-[90vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-stone-700 bg-[#24211f] shadow-lg"
       >
         <div className="flex items-center justify-between border-b border-stone-800 px-4 py-3 text-white">
           <span className="flex items-center gap-2 text-xs font-bold">

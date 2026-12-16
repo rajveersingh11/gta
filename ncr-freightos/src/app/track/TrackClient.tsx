@@ -59,7 +59,7 @@ export function TrackClient() {
     <div className="mx-auto max-w-2xl space-y-6">
       <form
         onSubmit={handleTrack}
-        className="rounded-3xl border border-stone-200 bg-white p-6 shadow-md"
+        className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm"
       >
         <label className="block text-xs font-bold uppercase text-stone-500">
           Enter Lorry Receipt (LR / Bilty) Number
@@ -93,7 +93,7 @@ export function TrackClient() {
       )}
 
       {result && (
-        <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-md">
+        <div className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-4">
             <div>
               <div className="font-mono text-lg font-extrabold text-[#24211f]">
@@ -154,6 +154,16 @@ export function TrackClient() {
                 {result.kyc_complete ? '10/10 Verified' : 'Inspection In Progress'}
               </div>
             </div>
+            {result.expected_delivery_at && (
+              <div className="rounded-xl bg-[#f6f4f1] p-3 sm:col-span-3">
+                <div className="text-[10px] font-bold uppercase text-stone-500">
+                  Expected Delivery
+                </div>
+                <div className="mt-1 font-mono font-bold text-[#24211f]">
+                  {new Date(result.expected_delivery_at).toLocaleString('en-IN')}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -9,6 +9,7 @@ import {
   Clock,
   FileCheck2,
   MapPin,
+  PlayCircle,
   Search,
   ShieldCheck,
   Truck,
@@ -19,9 +20,12 @@ import {
   NCR_BENCHMARK_LANES,
   NCR_INDUSTRIAL_HUBS,
 } from '@/lib/constants/rateCard';
+import { FLOW_MEDIA_ASSETS, FlowMediaAsset } from '@/lib/constants/mediaAssets';
 import { formatINR } from '@/lib/utils/compliance';
 import { PublicFooter, PublicNavbar } from '@/components/website/SiteChrome';
 import { QuoteInquiryForm } from '@/components/website/QuoteInquiryForm';
+import { FlowVideoPlayer } from '@/components/ui/FlowVideoPlayer';
+import { SopVideoModal } from '@/components/website/SopVideoModal';
 
 export function PublicHomeClient({
   firm,
@@ -33,6 +37,7 @@ export function PublicHomeClient({
   const [origin, setOrigin] = useState('Noida Sector 63, UP');
   const [laneId, setLaneId] = useState(NCR_BENCHMARK_LANES[0].id);
   const [vehicleType, setVehicleType] = useState<VehicleType>('20ft Closed');
+  const [activeVideo, setActiveVideo] = useState<FlowMediaAsset | null>(null);
 
   const lane =
     NCR_BENCHMARK_LANES.find((l) => l.id === laneId) || NCR_BENCHMARK_LANES[0];
@@ -102,16 +107,14 @@ export function PublicHomeClient({
             </div>
           </div>
 
-          {/* Hero Logistics Photography */}
+          {/* Hero Logistics Video / Fallback Photography */}
           <div className="lg:col-span-6">
-            <div className="relative overflow-hidden rounded-3xl border border-stone-700 bg-stone-900 shadow-2xl">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/images/hero-container.jpg"
-                alt="Closed-body container truck at Delhi NCR factory dock"
-                className="h-[320px] w-full object-cover sm:h-[380px]"
+            <div className="relative overflow-hidden rounded-3xl border border-stone-700 bg-stone-900 shadow-lg">
+              <FlowVideoPlayer
+                asset={FLOW_MEDIA_ASSETS['hero-dispatch']}
+                className="h-[320px] w-full sm:h-[380px]"
               />
-              <div className="border-t border-stone-800 bg-[#181614]/95 px-5 py-3.5 text-xs">
+              <div className="border-t border-stone-800 bg-[#181614] px-5 py-3.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-white">
                     Noida • Greater Noida • Ghaziabad • Gurugram/Manesar • Faridabad
@@ -131,7 +134,7 @@ export function PublicHomeClient({
         <div className="mx-auto grid max-w-7xl gap-5 md:grid-cols-3">
           <div className="rounded-2xl border border-stone-200 bg-[#f6f4f1] p-5">
             <div className="font-mono text-xs font-extrabold text-[#e85d3f]">
-              01 • MONTH-END BILLING RESCUE
+              MONTH-END BILLING RESCUE
             </div>
             <h2 className="mt-1.5 text-base font-extrabold text-[#24211f]">
               24th–31st Dispatch Rush Ready
@@ -143,7 +146,7 @@ export function PublicHomeClient({
           </div>
           <div className="rounded-2xl border border-stone-200 bg-[#f6f4f1] p-5">
             <div className="font-mono text-xs font-extrabold text-[#e85d3f]">
-              02 • INSTANT VENDOR ONBOARDING
+              INSTANT VENDOR ONBOARDING
             </div>
             <h2 className="mt-1.5 text-base font-extrabold text-[#24211f]">
               5-Doc Audit Packet in 10 Mins
@@ -155,7 +158,7 @@ export function PublicHomeClient({
           </div>
           <div className="rounded-2xl border border-stone-200 bg-[#f6f4f1] p-5">
             <div className="font-mono text-xs font-extrabold text-[#e85d3f]">
-              03 • ZERO-THEFT SECURITY SOP
+              ZERO-THEFT SECURITY SOP
             </div>
             <h2 className="mt-1.5 text-base font-extrabold text-[#24211f]">
               Pin-Hole Leak Test + Bolt Seal
@@ -172,7 +175,7 @@ export function PublicHomeClient({
       <section id="quote-section" className="mx-auto max-w-7xl px-4 py-14 sm:px-6">
         <div className="grid gap-8 lg:grid-cols-12">
           {/* Left: Estimator */}
-          <div className="lg:col-span-5 rounded-3xl border border-stone-800 bg-[#24211f] p-6 text-white shadow-xl">
+          <div className="lg:col-span-5 rounded-3xl border border-stone-800 bg-[#24211f] p-6 text-white shadow-lg">
             <div className="font-mono text-[11px] font-bold uppercase text-[#f4d06f]">
               BENCHMARK SPOT FTL CALCULATOR
             </div>
@@ -311,16 +314,14 @@ export function PublicHomeClient({
         </div>
       </section>
 
-      {/* Security & Compliance Showcase with Generated Photo */}
+      {/* Security & Compliance Showcase with Flow Video + Fallback */}
       <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6">
         <div className="grid items-center gap-8 lg:grid-cols-12">
           <div className="lg:col-span-6">
             <div className="overflow-hidden rounded-3xl border border-stone-200 bg-white shadow-lg">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/images/bolt-seal-dock.jpg"
-                alt="High-security numbered steel bolt seal on container truck"
-                className="h-[300px] w-full object-cover sm:h-[340px]"
+              <FlowVideoPlayer
+                asset={FLOW_MEDIA_ASSETS['bolt-seal-sop']}
+                className="h-[300px] w-full sm:h-[340px]"
               />
             </div>
           </div>
@@ -347,6 +348,13 @@ export function PublicHomeClient({
               </div>
             </div>
             <div className="flex flex-wrap gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setActiveVideo(FLOW_MEDIA_ASSETS['bolt-seal-sop'])}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#e85d3f] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#d14c30]"
+              >
+                <PlayCircle className="h-4 w-4" /> Watch Gate SOP Demo
+              </button>
               <Link
                 href="/compliance"
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#24211f] px-4 py-2.5 text-xs font-bold text-[#f4d06f]"
@@ -389,6 +397,7 @@ export function PublicHomeClient({
       </section>
 
       <PublicFooter firm={firm} />
+      <SopVideoModal asset={activeVideo} onClose={() => setActiveVideo(null)} />
     </div>
   );
 }

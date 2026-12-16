@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-15T14:24:40Z",
+  "title": "Design System: NCR FreightOS",
+  "extensions": {
+    "colorMeta": {
+      "neutral-bg": {
+        "role": "neutral",
+        "displayName": "Warm Workspace",
+        "canonical": "#f6f4f1"
+      },
+      "neutral-ink": {
+        "role": "neutral",
+        "displayName": "Charcoal Ink",
+        "canonical": "#24211f"
+      },
+      "primary": {
+        "role": "primary",
+        "displayName": "Dispatch Orange",
+        "canonical": "#e85d3f"
+      },
+      "highlight": {
+        "role": "highlight",
+        "displayName": "Warm Amber",
+        "canonical": "#f4d06f"
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Major public-page outcome statements."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Section and panel hierarchy."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Operational descriptions and supporting copy."
+      },
+      "label-mono": {
+        "displayName": "Label Mono",
+        "purpose": "Codes, measurements, statuses, and financial data."
+      }
+    },
+    "shadows": [
+      {
+        "name": "prominent",
+        "value": "0 20px 25px -5px rgba(36, 33, 31, 0.20)",
+        "purpose": "Prominent dark quote or media panels only."
+      },
+      {
+        "name": "active-nav",
+        "value": "0 1px 2px rgba(36, 33, 31, 0.12)",
+        "purpose": "Small restraint for active navigation items."
+      }
+    ],
+    "motion": [
+      {
+        "name": "standard",
+        "value": "150ms ease",
+        "purpose": "Navigation, links, buttons, and compact state changes."
+      }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Main operational action.",
+      "html": "<button class=\"ds-btn-primary\">GET SPOT RATE</button>",
+      "css": ".ds-btn-primary { background:#e85d3f; color:#fff; border:0; border-radius:12px; padding:12px 20px; font-family:'Plus Jakarta Sans',sans-serif; font-size:14px; font-weight:800; } .ds-btn-primary:hover { background:#d14c30; } .ds-btn-primary:focus-visible { outline:3px solid #f4d06f; outline-offset:2px; }"
+    },
+    {
+      "name": "Amber Button",
+      "kind": "button",
+      "refersTo": "button-highlight",
+      "description": "Truck-owner or highlight action.",
+      "html": "<button class=\"ds-btn-highlight\">ATTACH YOUR TRUCK</button>",
+      "css": ".ds-btn-highlight { background:#f4d06f; color:#24211f; border:0; border-radius:12px; padding:12px 20px; font-family:'Plus Jakarta Sans',sans-serif; font-size:14px; font-weight:800; } .ds-btn-highlight:hover { background:#fcd34d; } .ds-btn-highlight:focus-visible { outline:3px solid #e85d3f; outline-offset:2px; }"
+    },
+    {
+      "name": "Status Chip",
+      "kind": "chip",
+      "refersTo": "status-chip",
+      "description": "Compact operational status.",
+      "html": "<span class=\"ds-status-chip\">IN TRANSIT</span>",
+      "css": ".ds-status-chip { display:inline-flex; align-items:center; border:1px solid #7dd3fc; border-radius:9999px; background:#f0f9ff; color:#0c4a6e; padding:2px 10px; font-family:'JetBrains Mono',monospace; font-size:10px; font-weight:700; }"
+    },
+    {
+      "name": "Dark Panel",
+      "kind": "card",
+      "description": "Charcoal operating and quote surface.",
+      "html": "<section class=\"ds-dark-panel\"><span class=\"ds-panel-label\">BENCHMARK SPOT FTL</span><h2 class=\"ds-panel-title\">Check Indicative NCR Freight Rates</h2></section>",
+      "css": ".ds-dark-panel { border:1px solid #292524; border-radius:24px; background:#24211f; color:#fff; padding:24px; } .ds-panel-label { color:#f4d06f; font-family:'JetBrains Mono',monospace; font-size:10px; font-weight:700; } .ds-panel-title { margin:4px 0 0; font-family:'Plus Jakarta Sans',sans-serif; font-size:20px; font-weight:800; }"
+    },
+    {
+      "name": "Operational Card",
+      "kind": "card",
+      "description": "Bordered operational summary or instruction.",
+      "html": "<article class=\"ds-operational-card\"><span class=\"ds-card-label\">10-POINT GATE CONTROL</span><h3 class=\"ds-card-title\">Bolt Seal Verification</h3><p class=\"ds-card-copy\">Confirm seal number before gate-out.</p></article>",
+      "css": ".ds-operational-card { border:1px solid #e7e5e4; border-radius:16px; background:#f6f4f1; color:#24211f; padding:20px; } .ds-card-label { color:#e85d3f; font-family:'JetBrains Mono',monospace; font-size:10px; font-weight:700; } .ds-card-title { margin:6px 0 0; font-family:'Plus Jakarta Sans',sans-serif; font-size:16px; font-weight:800; } .ds-card-copy { margin:6px 0 0; color:#57534e; font-family:'Plus Jakarta Sans',sans-serif; font-size:12px; line-height:1.625; }"
+    },
+    {
+      "name": "Admin Navigation",
+      "kind": "nav",
+      "description": "Active and inactive admin sidebar states.",
+      "html": "<nav class=\"ds-admin-nav\"><a class=\"ds-nav-active\">Dispatch & 80/20</a><a class=\"ds-nav-item\">Billing</a></nav>",
+      "css": ".ds-admin-nav { display:flex; flex-direction:column; gap:4px; width:240px; padding:12px; background:#24211f; } .ds-admin-nav a { border-radius:12px; padding:10px 12px; font-family:'Plus Jakarta Sans',sans-serif; font-size:12px; font-weight:700; } .ds-nav-active { background:#e85d3f; color:#fff; } .ds-nav-item { color:#d6d3d1; }"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "description": "Dark or light form control.",
+      "html": "<label class=\"ds-field\"><span>LR Number</span><input class=\"ds-input\" value=\"LR-2026-001\" /></label>",
+      "css": ".ds-field { display:grid; gap:4px; color:#44403c; font-family:'Plus Jakarta Sans',sans-serif; font-size:12px; font-weight:700; } .ds-input { width:100%; border:1px solid #a8a29e; border-radius:12px; background:#fff; color:#24211f; padding:10px 12px; font-family:'JetBrains Mono',monospace; font-size:12px; } .ds-input:focus-visible { outline:3px solid #f4d06f; outline-offset:2px; }"
+    },
+    {
+      "name": "Margin Badge",
+      "kind": "chip",
+      "description": "Compact healthy or risk margin.",
+      "html": "<span class=\"ds-margin-healthy\">12.5%</span><span class=\"ds-margin-risk\">3.2%</span>",
+      "css": ".ds-margin-healthy,.ds-margin-risk { display:inline-flex; border-radius:6px; padding:2px 6px; font-family:'JetBrains Mono',monospace; font-size:10px; font-weight:700; margin-right:4px; } .ds-margin-healthy { background:#d1fae5; color:#065f46; } .ds-margin-risk { background:#ffe4e6; color:#9f1239; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Operational Dispatch Desk",
+    "overview": "NCR FreightOS should feel like a dependable operations console: serious, legible, and grounded in freight paperwork, gate checks, payments, and vehicle status. Warm stone backgrounds keep the interface approachable, while charcoal structures and orange actions communicate urgency and control.",
+    "keyCharacteristics": [
+      "Charcoal dispatch chrome with warm stone workspace surfaces",
+      "High-visibility orange actions and amber operational measurements",
+      "Monospace reserved for codes, measurements, statuses, and financial data",
+      "Dense, scanable layouts that preserve strong hierarchy",
+      "Flat tonal separation, with restrained lifting only for prominent panels"
+    ],
+    "rules": [
+      {
+        "name": "The State Color Rule",
+        "body": "State colors communicate meaning in badges and compact indicators; they should not be used as broad decorative fills.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Measurement Rule",
+        "body": "Apply tabular numerals to all numeric and financial interfaces.",
+        "section": "typography"
+      }
+    ],
+    "dos": [
+      "Do use warm stone surfaces behind charcoal and orange operational chrome.",
+      "Do reserve amber for actionable highlights, measurements, and operational emphasis.",
+      "Do use JetBrains Mono for identifiers and tabular financial data.",
+      "Do use compact borders and tonal separation for dense workflows.",
+      "Do retain a strong 12px, 16px, 24px, and 32px spacing rhythm."
+    ],
+    "donts": [
+      "Don't use gradients, glass, or decorative blur in the operational interface.",
+      "Don't turn every section into a same-size card grid.",
+      "Don't use monochrome greys as a substitute for semantic state colors.",
+      "Don't use oversized monochrome web icons or decorative section numbers.",
+      "Don't replace real freight, KYC, POD, or financial copy with generic SaaS marketing language."
+    ]
+  }
+}

@@ -26,6 +26,14 @@ export default async function AdminLayout({
     { href: '/admin/billing', label: 'LR, RCM Billing & GSTR-1', icon: 'billing' },
     { href: '/admin/rates', label: 'Rate Card & WhatsApp', icon: 'rates' },
     { href: '/admin/masters', label: 'Clients, Fleet & Firm', icon: 'masters' },
+    { href: '/admin/media', label: 'Flow Media Studio', icon: 'media' },
+    { href: '/admin/audit', label: 'Audit History', icon: 'audit' },
+    { href: '/admin/notifications', label: 'Notification Queue', icon: 'notifications' },
+    { href: '/admin/locations', label: 'Live Locations', icon: 'locations' },
+    { href: '/admin/cancellations', label: 'Cancellation Review', icon: 'cancellations' },
+    { href: '/admin/reconciliation', label: 'UTR Reconciliation', icon: 'reconciliation' },
+    { href: '/admin/fleet-analytics', label: 'Fleet Analytics & Costs', icon: 'fleetAnalytics' },
+    { href: '/admin/account-changes', label: 'Client Account Approvals', icon: 'accountChanges' },
   ];
 
   return (

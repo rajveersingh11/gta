@@ -33,7 +33,7 @@ export default async function ContactPage() {
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-12 sm:px-6">
         <div className="grid gap-8 lg:grid-cols-12">
           <div className="lg:col-span-5 space-y-5">
-            <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-sm space-y-3 text-xs">
+            <div className="rounded-2xl border border-stone-200 bg-white p-6 space-y-3 text-xs">
               <h2 className="text-base font-extrabold text-[#24211f]">
                 {firm.trade_name} — Registered Office
               </h2>
@@ -51,7 +51,7 @@ export default async function ContactPage() {
               </div>
             </div>
 
-            <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-sm">
+            <div className="rounded-2xl border border-stone-200 bg-white p-6">
               <h3 className="flex items-center gap-2 text-sm font-extrabold text-[#24211f]">
                 <MapPin className="h-4 w-4 text-[#e85d3f]" /> NCR Cluster Dispatch Windows
               </h3>

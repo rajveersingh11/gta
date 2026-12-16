@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   Clock,
   FileText,
+  Film,
   Lock,
   MapPin,
   MessageSquare,
@@ -23,6 +24,8 @@ import { compressDriverPhoto } from '@/lib/utils/compressImage';
 import { formatWhatsAppUrl } from '@/lib/utils/compliance';
 import { useToast } from '@/components/ui/ToastProvider';
 import { PhotoLightbox } from '@/components/ui/PhotoLightbox';
+import { FlowVideoPlayer } from '@/components/ui/FlowVideoPlayer';
+import { FLOW_MEDIA_ASSETS } from '@/lib/constants/mediaAssets';
 
 type PhotoSlot = 'empty' | 'loading_50' | 'loading_100' | 'seal' | 'pod';
 type DriverTab = 'duty' | 'photos' | 'docs';
@@ -111,6 +114,11 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
   const [sealInput, setSealInput] = useState(initialTrip.bolt_seal_number || '');
   const [compressedSizes, setCompressedSizes] = useState<Record<string, number>>({});
   const [lightbox, setLightbox] = useState<{ src: string; label: string } | null>(null);
+  const [sharingLocation, setSharingLocation] = useState(false);
+  const [locationBusy, setLocationBusy] = useState(false);
+  const [locationError, setLocationError] = useState('');
+  const locationWatchId = useRef<number | null>(null);
+  const locationLastSentAt = useRef(0);
 
   const completedCount = UPLOAD_STEPS.filter((s) => Boolean(trip[s.field])).length;
   const pct = Math.round((completedCount / UPLOAD_STEPS.length) * 100);
@@ -124,6 +132,131 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
     dispatchPhone,
     `Driver Update - LR: ${trip.lr_number} | Vehicle: ${trip.vehicle_number} | Driver: ${trip.driver_name} | Seal: ${trip.bolt_seal_number || 'Pending'} | Status: ${trip.pod_status}. Requesting dispatch desk assistance.`
   );
+
+  useEffect(() => {
+    return () => {
+      if (locationWatchId.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(locationWatchId.current);
+      }
+    };
+  }, []);
+
+  function getCurrentPosition(): Promise<GeolocationPosition> {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) {
+        reject(new Error('Location services are not available in this browser.'));
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(resolve, reject, {
+        enableHighAccuracy: false,
+        maximumAge: 60_000,
+        timeout: 15_000,
+      });
+    });
+  }
+
+  async function sendLocation(position: GeolocationPosition) {
+    const driverToken = getDriverTokenFromUrl();
+    const response = await fetch(`/api/trips/${trip.id}/location`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'location',
+        driverToken,
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+      }),
+    });
+    if (!response.ok) {
+      const payload = (await response.json()) as { error?: string };
+      throw new Error(payload.error || 'Unable to share location.');
+    }
+  }
+
+  async function startLocationSharing() {
+    setLocationBusy(true);
+    setLocationError('');
+    let consentGranted = false;
+    try {
+      const position = await getCurrentPosition();
+      const driverToken = getDriverTokenFromUrl();
+      const consentResponse = await fetch(`/api/trips/${trip.id}/location`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'consent', driverToken }),
+      });
+      const consentPayload = (await consentResponse.json()) as { error?: string };
+      if (!consentResponse.ok) {
+        throw new Error(consentPayload.error || 'Unable to record location consent.');
+      }
+      consentGranted = true;
+      await sendLocation(position);
+      locationLastSentAt.current = Date.now();
+      setSharingLocation(true);
+      locationWatchId.current = navigator.geolocation.watchPosition(
+        (nextPosition) => {
+          if (Date.now() - locationLastSentAt.current < 120_000) return;
+          locationLastSentAt.current = Date.now();
+          void sendLocation(nextPosition).catch((error: unknown) => {
+            setLocationError(error instanceof Error ? error.message : 'Location update failed.');
+          });
+        },
+        (error) => setLocationError(error.message),
+        { enableHighAccuracy: false, maximumAge: 60_000, timeout: 15_000 }
+      );
+    } catch (error) {
+      let message = error instanceof Error ? error.message : 'Unable to start location sharing.';
+      if (consentGranted) {
+        try {
+          const revokeResponse = await fetch(`/api/trips/${trip.id}/location`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'revoke',
+              driverToken: getDriverTokenFromUrl(),
+            }),
+          });
+          if (!revokeResponse.ok) {
+            message += ' The server may retain consent until its six-hour expiry.';
+          }
+        } catch {
+          message += ' The server may retain consent until its six-hour expiry.';
+        }
+      }
+      setLocationError(message);
+    } finally {
+      setLocationBusy(false);
+    }
+  }
+
+  async function stopLocationSharing() {
+    if (locationWatchId.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(locationWatchId.current);
+      locationWatchId.current = null;
+    }
+    setSharingLocation(false);
+    setLocationBusy(true);
+    setLocationError('');
+    try {
+      const response = await fetch(`/api/trips/${trip.id}/location`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'revoke',
+          driverToken: getDriverTokenFromUrl(),
+        }),
+      });
+      const payload = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(payload.error || 'Unable to revoke location sharing.');
+    } catch (error) {
+      setLocationError(
+        `${error instanceof Error ? error.message : 'Unable to revoke location sharing.'} The last location will expire within six hours.`
+      );
+    } finally {
+      setLocationBusy(false);
+    }
+  }
 
   async function handleFileSelect(slot: PhotoSlot, file: File | undefined) {
     if (!file) return;
@@ -376,6 +509,35 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
             </a>
           </div>
 
+          {trip.pod_status === 'In Transit' && (
+            <section className="rounded-2xl border border-stone-700 bg-stone-900 p-4">
+              <div className="flex items-start gap-3">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <div className="flex-1">
+                  <h2 className="text-sm font-bold text-white">Optional trip location sharing</h2>
+                  <p className="mt-1 text-xs text-stone-400">
+                    Shares an approximate location only for this active trip. Sharing stops when
+                    you leave this page, revoke it, or consent expires after six hours.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={locationBusy}
+                    onClick={() => void (sharingLocation ? stopLocationSharing() : startLocationSharing())}
+                    className="mt-3 rounded-lg bg-[#f4d06f] px-3 py-2 text-xs font-bold text-[#24211f] disabled:opacity-50"
+                  >
+                    {locationBusy
+                      ? 'Updating…'
+                      : sharingLocation
+                        ? 'Stop sharing and delete current location'
+                        : 'Opt in and start sharing'}
+                  </button>
+                  {sharingLocation && <p className="mt-2 text-xs text-emerald-300">Sharing is active.</p>}
+                  {locationError && <p role="alert" className="mt-2 text-xs text-amber-300">{locationError}</p>}
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* 3-Step Driver Check-In Actions */}
           <div className="rounded-2xl border border-stone-800 bg-[#24211f] p-4 space-y-3">
             <div className="flex items-center justify-between">
@@ -537,6 +699,25 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
       {/* TAB 2: 5-PHOTO GATE KYC & SIGNED POD */}
       {activeTab === 'photos' && (
         <div className="space-y-3 print:hidden">
+          <details className="rounded-2xl border border-stone-700 bg-[#24211f] p-3.5 text-xs text-stone-200">
+            <summary className="flex cursor-pointer items-center justify-between font-bold text-[#f4d06f]">
+              <span className="inline-flex items-center gap-2">
+                <Film className="h-4 w-4 text-[#e85d3f]" />
+                {lang === 'hi'
+                  ? '15 Second Guide: Dock aur Bolt Seal Photo Kaise Lein'
+                  : 'Watch 15s Guide: How to Click Dock & Bolt Seal Photos'}
+              </span>
+              <span className="font-mono text-[10px] text-stone-400">EN / HI</span>
+            </summary>
+            <div className="mt-3">
+              <FlowVideoPlayer
+                asset={FLOW_MEDIA_ASSETS['driver-dock-guide']}
+                preferredLang={lang}
+                className="rounded-xl border border-stone-700"
+              />
+            </div>
+          </details>
+
           {UPLOAD_STEPS.map((step) => {
             const uploadedUrl = trip[step.field];
             const isBusy = uploadingSlot === step.slot;
@@ -739,7 +920,7 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
       )}
 
       {/* Sticky Bottom Driver Call / WhatsApp / SOS Bar */}
-      <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-stone-800 bg-[#181614]/95 px-3 py-2.5 backdrop-blur print:hidden">
+      <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-stone-800 bg-[#181614] px-3 py-2.5 print:hidden">
         <div className="mx-auto grid max-w-lg grid-cols-3 gap-2">
           <a
             href={trip.owner_phone ? `tel:${trip.owner_phone}` : '#'}

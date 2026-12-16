@@ -7,7 +7,9 @@ import {
   TEN_POINT_KYC_STEPS,
   VENDOR_ONBOARDING_DOCS,
 } from '@/lib/constants/rateCard';
+import { FLOW_MEDIA_ASSETS } from '@/lib/constants/mediaAssets';
 import { PublicFooter, PublicNavbar } from '@/components/website/SiteChrome';
+import { FlowVideoPlayer } from '@/components/ui/FlowVideoPlayer';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,7 +38,7 @@ export default async function CompliancePage() {
       <main className="mx-auto w-full max-w-7xl flex-1 space-y-12 px-4 py-12 sm:px-6">
         {/* Tax Cards */}
         <div className="grid gap-6 md:grid-cols-2">
-          <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-sm">
+          <div className="rounded-2xl border border-stone-200 bg-white p-6">
             <div className="font-mono text-xs font-bold text-[#e85d3f]">
               GST COMPLIANCE (FY 2026–27)
             </div>
@@ -68,7 +70,7 @@ export default async function CompliancePage() {
             </ul>
           </div>
 
-          <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-sm">
+          <div className="rounded-2xl border border-stone-200 bg-white p-6">
             <div className="font-mono text-xs font-bold text-[#e85d3f]">
               INCOME TAX ACT, 2025
             </div>
@@ -102,7 +104,7 @@ export default async function CompliancePage() {
         </div>
 
         {/* 5-Doc Packet */}
-        <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-sm">
+        <div className="rounded-2xl border border-stone-200 bg-white p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 pb-4">
             <div>
               <h2 className="flex items-center gap-2 text-lg font-extrabold">
@@ -133,6 +135,47 @@ export default async function CompliancePage() {
                 <p className="mt-1 text-[11px] text-stone-500">{d.purpose}</p>
               </div>
             ))}
+          </div>
+        </div>
+
+        {/* Visual Gate SOP Briefing */}
+        <div className="rounded-2xl border border-stone-200 bg-white p-6">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-3">
+            <div>
+              <div className="font-mono text-xs font-bold uppercase text-[#e85d3f]">
+                VISUAL SECURITY WALKTHROUGH
+              </div>
+              <h2 className="mt-0.5 text-lg font-extrabold text-[#24211f]">
+                Gate Leak Test &amp; Bolt Seal Inspection Briefing
+              </h2>
+            </div>
+            <span className="rounded-full bg-stone-100 px-3 py-1 font-mono text-[11px] font-bold text-stone-700">
+              Steps 5–8 • EN / HI Subtitles
+            </span>
+          </div>
+          <div className="grid gap-6 md:grid-cols-2">
+            <div className="overflow-hidden rounded-2xl border border-stone-200 bg-[#f6f4f1]">
+              <FlowVideoPlayer asset={FLOW_MEDIA_ASSETS['leak-test-sop']} />
+              <div className="p-3.5">
+                <div className="text-xs font-extrabold text-[#24211f]">
+                  {FLOW_MEDIA_ASSETS['leak-test-sop'].title}
+                </div>
+                <div className="mt-0.5 text-[11px] text-stone-600">
+                  {FLOW_MEDIA_ASSETS['leak-test-sop'].subtitle}
+                </div>
+              </div>
+            </div>
+            <div className="overflow-hidden rounded-2xl border border-stone-200 bg-[#f6f4f1]">
+              <FlowVideoPlayer asset={FLOW_MEDIA_ASSETS['bolt-seal-sop']} />
+              <div className="p-3.5">
+                <div className="text-xs font-extrabold text-[#24211f]">
+                  {FLOW_MEDIA_ASSETS['bolt-seal-sop'].title}
+                </div>
+                <div className="mt-0.5 text-[11px] text-stone-600">
+                  {FLOW_MEDIA_ASSETS['bolt-seal-sop'].subtitle}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 

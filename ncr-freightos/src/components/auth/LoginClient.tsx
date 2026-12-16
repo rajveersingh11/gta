@@ -67,10 +67,12 @@ export function LoginClient({
   initialPortal,
   nextPath,
   firebaseEnabled,
+  demoEnabled,
 }: {
   initialPortal: PortalType;
   nextPath?: string;
   firebaseEnabled: boolean;
+  demoEnabled: boolean;
 }) {
   const router = useRouter();
   const { pushToast } = useToast();
@@ -250,7 +252,7 @@ export function LoginClient({
           <ArrowLeft className="h-3.5 w-3.5" /> Back to NCR FreightOS Website
         </Link>
 
-        <div className="mt-4 overflow-hidden rounded-3xl border border-stone-200 bg-white shadow-xl">
+        <div className="mt-4 overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
           <div className="bg-[#24211f] px-6 py-6 text-white">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -336,7 +338,7 @@ export function LoginClient({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder={meta.demoEmail}
+                    placeholder={demoEnabled ? meta.demoEmail : 'name@company.com'}
                     className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm focus:border-[#e85d3f] focus:outline-none"
                   />
                 </div>
@@ -367,7 +369,8 @@ export function LoginClient({
                 <div id="recaptcha-container" />
                 <div>
                   <label className="mb-1 block font-bold text-stone-700">
-                    Registered 10-Digit Mobile (Demo: {meta.demoPhone})
+                    Registered 10-Digit Mobile
+                    {demoEnabled && ` (Demo: ${meta.demoPhone})`}
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -375,7 +378,7 @@ export function LoginClient({
                       required
                       value={phoneInput}
                       onChange={(e) => setPhoneInput(e.target.value)}
-                      placeholder={meta.demoPhone}
+                      placeholder={demoEnabled ? meta.demoPhone : '+91XXXXXXXXXX'}
                       className="flex-1 rounded-xl border border-stone-300 px-3.5 py-2.5 font-mono text-sm focus:border-[#e85d3f] focus:outline-none"
                     />
                     <button
@@ -394,7 +397,7 @@ export function LoginClient({
                     <div>
                       <label className="mb-1 block font-bold text-stone-700">
                         Enter 6-Digit SMS OTP{' '}
-                        {!firebaseEnabled && (
+                        {!firebaseEnabled && demoEnabled && (
                           <span className="font-mono text-[#e85d3f]">
                             (Sandbox OTP: 123456)
                           </span>
@@ -423,7 +426,7 @@ export function LoginClient({
               </form>
             )}
 
-            {!firebaseEnabled && (
+            {demoEnabled && !firebaseEnabled && (
               <div className="border-t border-stone-200 pt-4">
                 <div className="mb-2 flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase text-stone-500">
                   <Sparkles className="h-3.5 w-3.5 text-[#e85d3f]" />

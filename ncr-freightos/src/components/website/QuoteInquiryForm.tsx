@@ -68,7 +68,7 @@ export function QuoteInquiryForm({
 
   if (submitted) {
     return (
-      <div className="rounded-3xl border border-emerald-300 bg-emerald-50 p-6 text-emerald-950 shadow-sm">
+      <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-6 text-emerald-950 shadow-sm">
         <CheckCircle2 className="h-8 w-8 text-emerald-600" />
         <h3 className="mt-3 text-lg font-extrabold">
           Inquiry Logged with Our NCR Dispatch Desk!
@@ -106,7 +106,7 @@ export function QuoteInquiryForm({
     <form
       id="quote-form"
       onSubmit={handleSubmit}
-      className="rounded-3xl border border-stone-200 bg-white p-6 shadow-lg text-xs"
+      className="rounded-2xl border border-stone-200 bg-white p-6 shadow-md text-xs"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-3">
         <div>

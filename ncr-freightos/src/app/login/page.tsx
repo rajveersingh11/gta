@@ -33,6 +33,9 @@ export default async function LoginPage({
       initialPortal={initialPortal}
       nextPath={params.next}
       firebaseEnabled={isFirebaseConfigured()}
+      demoEnabled={
+        process.env.NODE_ENV !== 'production' && process.env.ENABLE_DEMO_AUTH !== 'false'
+      }
     />
   );
 }

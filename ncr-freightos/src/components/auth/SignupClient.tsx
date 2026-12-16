@@ -111,7 +111,7 @@ export function SignupClient({
           <ArrowLeft className="h-3.5 w-3.5" /> Back to NCR FreightOS Website
         </Link>
 
-        <div className="mt-4 overflow-hidden rounded-3xl border border-stone-200 bg-white shadow-xl">
+        <div className="mt-4 overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
           <div className="bg-[#24211f] px-6 py-6 text-white">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">

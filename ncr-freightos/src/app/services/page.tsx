@@ -4,8 +4,10 @@ import { ArrowRight, CheckCircle2, Truck } from 'lucide-react';
 import { getServerSession } from '@/lib/auth/session';
 import { getFirmSettings } from '@/lib/data/repository';
 import { FLEET_MATRIX, NCR_BENCHMARK_LANES } from '@/lib/constants/rateCard';
+import { FLOW_MEDIA_ASSETS } from '@/lib/constants/mediaAssets';
 import { formatINR } from '@/lib/utils/compliance';
 import { PublicFooter, PublicNavbar } from '@/components/website/SiteChrome';
+import { FlowVideoPlayer } from '@/components/ui/FlowVideoPlayer';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,6 +34,26 @@ export default async function ServicesPage() {
       </section>
 
       <main className="mx-auto w-full max-w-7xl flex-1 space-y-12 px-4 py-12 sm:px-6">
+        {/* Waterproof Container Standard Showcase */}
+        <div className="grid items-center gap-6 rounded-2xl border border-stone-200 bg-white p-6 lg:grid-cols-12">
+          <div className="overflow-hidden rounded-2xl border border-stone-200 lg:col-span-5">
+            <FlowVideoPlayer asset={FLOW_MEDIA_ASSETS['leak-test-sop']} />
+          </div>
+          <div className="space-y-2.5 lg:col-span-7">
+            <div className="font-mono text-xs font-bold uppercase text-[#e85d3f]">
+              100% WEATHERPROOF STANDARD
+            </div>
+            <h2 className="text-xl font-extrabold text-[#24211f]">
+              Every Container Passes the 30-Second Pin-Hole Leak Test
+            </h2>
+            <p className="text-xs leading-relaxed text-stone-600">
+              Before loading electronics, cartons, garments, or pharma cargo, supervisors verify
+              zero roof daylight pinholes, dry wooden flooring, welded hinges, and numbered steel
+              bolt-seal locking.
+            </p>
+          </div>
+        </div>
+
         {/* Fleet Specs Table */}
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {FLEET_MATRIX.map((f) => (
@@ -62,7 +84,7 @@ export default async function ServicesPage() {
         </div>
 
         {/* Express Corridors & Indicative Rates */}
-        <div className="rounded-3xl border border-stone-200 bg-white shadow-sm overflow-hidden">
+        <div className="rounded-2xl border border-stone-200 bg-white overflow-hidden">
           <div className="border-b border-stone-200 px-6 py-5">
             <h2 className="text-lg font-extrabold text-[#24211f]">
               Delhi NCR Express FTL Corridors (Indicative All-Inclusive Factory Quotes)
@@ -104,7 +126,7 @@ export default async function ServicesPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl bg-[#24211f] p-8 text-white">
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-[#24211f] p-8 text-white">
           <div>
             <div className="flex items-center gap-2 text-xs font-bold text-[#f4d06f]">
               <CheckCircle2 className="h-4 w-4" /> NEED AN URGENT TRUCK TODAY?
