@@ -4,16 +4,21 @@ import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
 import { TEN_POINT_KYC_STEPS } from '@/lib/constants/rateCard';
 import {
+  evaluateDelhiEntryCompliance,
   validateBoltSealFormat,
   validateEwayBillFormat,
+  validateEwayInvoiceAge,
 } from '@/lib/utils/compliance';
-import { KycChecklistState, KycStepKey } from '@/types/freight';
+import { GrapStage, KycChecklistState, KycStepKey, Vehicle } from '@/types/freight';
 
 interface GateChecklistProps {
   checklist: Partial<KycChecklistState>;
   boltSealNumber: string;
   ewayBillNo: string;
   kycComplete: boolean;
+  partyInvoiceDate?: string | null;
+  vehicle?: Pick<Vehicle, 'vehicle_number' | 'bs6_ncr_compliant' | 'emission_class' | 'puc_expiry'> | null;
+  grapStage?: GrapStage;
   onSave: (payload: {
     kyc_checklist: Partial<KycChecklistState>;
     bolt_seal_number: string;
@@ -32,6 +37,9 @@ export function GateChecklist({
   boltSealNumber,
   ewayBillNo,
   kycComplete,
+  partyInvoiceDate,
+  vehicle,
+  grapStage = 'NONE',
   onSave,
 }: GateChecklistProps) {
   const [localState, setLocalState] = useState<Partial<KycChecklistState>>(checklist);
@@ -61,6 +69,8 @@ export function GateChecklist({
 
   const sealValid = !seal.trim() || validateBoltSealFormat(seal);
   const ewayValid = !eway.trim() || validateEwayBillFormat(eway);
+  const ewayAge = validateEwayInvoiceAge(partyInvoiceDate);
+  const delhiCompliance = evaluateDelhiEntryCompliance(vehicle || null, grapStage);
 
   async function handleMarkAllAndSave() {
     if (!validateBoltSealFormat(seal)) {
@@ -214,6 +224,23 @@ export function GateChecklist({
           {validationError}
         </p>
       )}
+      {!ewayAge.eligible && ewayAge.warning && (
+        <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">
+          {ewayAge.warning}
+        </p>
+      )}
+      {delhiCompliance.warnings.map((warning) => (
+        <p
+          key={warning}
+          className={`mt-2 rounded-lg border px-3 py-2 text-xs font-semibold ${
+            delhiCompliance.allowed
+              ? 'border-amber-300 bg-amber-50 text-amber-950'
+              : 'border-rose-300 bg-rose-50 text-rose-900'
+          }`}
+        >
+          {warning}
+        </p>
+      ))}
 
       <div className="mt-5 space-y-5">
         {STAGES.map((stage) => {

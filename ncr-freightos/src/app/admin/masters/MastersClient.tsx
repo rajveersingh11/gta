@@ -2,7 +2,15 @@
 
 import React, { useState } from 'react';
 import { AlertTriangle, Building2, CheckCircle2, FileUp, Settings, Truck } from 'lucide-react';
-import { Client, FirmSettings, TripBundle, Vehicle, VehicleType } from '@/types/freight';
+import {
+  Client,
+  EmissionClass,
+  FirmSettings,
+  GrapStage,
+  TripBundle,
+  Vehicle,
+  VehicleType,
+} from '@/types/freight';
 import { formatINR } from '@/lib/utils/compliance';
 
 export function MastersClient({
@@ -39,6 +47,8 @@ export function MastersClient({
   const [bankIfsc, setBankIfsc] = useState('');
   const [tdsSigned, setTdsSigned] = useState(true);
   const [rcVerified, setRcVerified] = useState(true);
+  const [emissionClass, setEmissionClass] = useState<EmissionClass>('DIESEL_BS6');
+  const [pucExpiry, setPucExpiry] = useState('');
 
   async function handleAddClient(e: React.FormEvent) {
     e.preventDefault();
@@ -88,7 +98,9 @@ export function MastersClient({
           bank_ifsc: bankIfsc,
           tds_declaration_signed: tdsSigned,
           rc_verified_mparivahan: rcVerified,
-          bs6_ncr_compliant: true,
+          bs6_ncr_compliant: emissionClass !== 'DIESEL_BS4_OR_OLDER',
+          emission_class: emissionClass,
+          puc_expiry: pucExpiry || null,
         }),
       });
       const json = (await res.json()) as { vehicle?: Vehicle; error?: string };
@@ -99,6 +111,8 @@ export function MastersClient({
       setOwnerPan('');
       setBankAc('');
       setBankIfsc('');
+      setEmissionClass('DIESEL_BS6');
+      setPucExpiry('');
       setMsg('Verified vehicle added.');
     } catch (err) {
       setMsg(err instanceof Error ? err.message : 'Error adding vehicle');
@@ -423,6 +437,27 @@ export function MastersClient({
               className="rounded-lg border border-stone-300 p-2 font-mono"
             />
           </div>
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              value={emissionClass}
+              onChange={(e) => setEmissionClass(e.target.value as EmissionClass)}
+              className="w-full min-w-0 rounded-lg border border-stone-300 p-2"
+            >
+              <option value="DIESEL_BS6">Diesel BS-VI</option>
+              <option value="CNG">CNG</option>
+              <option value="LNG">LNG</option>
+              <option value="ELECTRIC">Electric (EV)</option>
+              <option value="DIESEL_BS4_OR_OLDER">Diesel BS-IV / Older</option>
+            </select>
+            <input
+              type="date"
+              aria-label="PUC Expiry Date"
+              title="PUC Expiry Date"
+              value={pucExpiry}
+              onChange={(e) => setPucExpiry(e.target.value)}
+              className="w-full min-w-0 rounded-lg border border-stone-300 p-2 font-mono"
+            />
+          </div>
           <label className="flex items-center gap-2">
             <input
               type="checkbox"
@@ -430,7 +465,7 @@ export function MastersClient({
               onChange={(e) => setRcVerified(e.target.checked)}
               className="accent-[#e85d3f]"
             />
-            mParivahan RC &amp; BS-VI Verified
+            mParivahan RC &amp; Compliance Verified
           </label>
           <label className="flex items-center gap-2">
             <input
@@ -566,6 +601,22 @@ export function MastersClient({
                 className="w-full rounded-lg border border-stone-300 p-2 font-mono"
               />
             </div>
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold">Delhi NCR CAQM / GRAP Stage</label>
+            <select
+              value={firm.grap_stage || 'NONE'}
+              onChange={(e) =>
+                setFirm({ ...firm, grap_stage: e.target.value as GrapStage })
+              }
+              className="w-full min-w-0 rounded-lg border border-stone-300 p-2"
+            >
+              <option value="NONE">None (Normal Ops — Nov 2026 BS-IV Rule Applies)</option>
+              <option value="STAGE_1">GRAP Stage I (Poor AQI)</option>
+              <option value="STAGE_2">GRAP Stage II (Very Poor AQI)</option>
+              <option value="STAGE_3">GRAP Stage III (Severe — BS-IV Blocked)</option>
+              <option value="STAGE_4">GRAP Stage IV (Severe+ — Strict Clean-Fuel Only)</option>
+            </select>
           </div>
         </div>
 

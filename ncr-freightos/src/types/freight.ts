@@ -29,6 +29,15 @@ export type PaymentRail =
   | 'MANUAL_NEFT_IMPS'
   | 'MANUAL_UPI';
 
+export type EmissionClass =
+  | 'DIESEL_BS6'
+  | 'CNG'
+  | 'LNG'
+  | 'ELECTRIC'
+  | 'DIESEL_BS4_OR_OLDER';
+
+export type GrapStage = 'NONE' | 'STAGE_1' | 'STAGE_2' | 'STAGE_3' | 'STAGE_4';
+
 export interface FirmSettings {
   trade_name: string;
   proprietor_name: string;
@@ -48,6 +57,7 @@ export interface FirmSettings {
   doc_pan_card_url?: string | null;
   doc_cancelled_cheque_url?: string | null;
   doc_udyam_cert_url?: string | null;
+  grap_stage?: GrapStage;
   updated_at?: string;
 }
 
@@ -188,6 +198,8 @@ export interface Vehicle {
   tds_declaration_signed: boolean;
   rc_verified_mparivahan: boolean;
   bs6_ncr_compliant: boolean;
+  emission_class?: EmissionClass | null;
+  puc_expiry?: string | null;
   insurance_expiry?: string | null;
   fitness_expiry?: string | null;
   is_blacklisted: boolean;
@@ -240,6 +252,7 @@ export interface Trip {
   party_invoice_date?: string | null;
   party_invoice_value?: number | null;
   eway_bill_no?: string | null;
+  eway_bill_valid_until?: string | null;
   bolt_seal_number?: string | null;
   freight_basis: FreightBasis;
   gst_payable_by: 'Consignor' | 'Consignee';

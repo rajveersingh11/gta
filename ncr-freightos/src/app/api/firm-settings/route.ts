@@ -39,6 +39,12 @@ export async function PATCH(req: Request) {
     const limited = await enforceApiRateLimit(req, 'firm-settings-write', session.uid, 20, 900);
     if (limited) return limited;
     const patch = (await req.json()) as Partial<FirmSettings>;
+    if (
+      patch.grap_stage !== undefined &&
+      !['NONE', 'STAGE_1', 'STAGE_2', 'STAGE_3', 'STAGE_4'].includes(patch.grap_stage)
+    ) {
+      return NextResponse.json({ error: 'Invalid GRAP stage value' }, { status: 400 });
+    }
     const updated = await updateFirmSettings(patch);
     await recordOperationalAudit(req, session, {
       action: 'FIRM_SETTINGS_UPDATED',

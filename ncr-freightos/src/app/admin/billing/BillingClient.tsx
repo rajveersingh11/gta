@@ -112,10 +112,16 @@ export function BillingClient({
               <option value="2026-11">November 2026 (2026-11)</option>
             </select>
             <a
-              href={`/api/reports/gstr1?month=${encodeURIComponent(selectedMonth || 'all')}`}
+              href={`/api/reports/gstr1?format=b2b&month=${encodeURIComponent(selectedMonth || 'all')}`}
               className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#24211f] px-4 py-2 text-xs font-bold text-white hover:bg-stone-800 sm:w-auto"
             >
-              <Download className="h-3.5 w-3.5 shrink-0 text-[#f4d06f]" /> Download Table 4B CSV
+              <Download className="h-3.5 w-3.5 shrink-0 text-[#f4d06f]" /> Download B2B CSV
+            </a>
+            <a
+              href={`/api/reports/gstr1?format=hsn&month=${encodeURIComponent(selectedMonth || 'all')}`}
+              className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-xs font-bold text-[#24211f] hover:bg-stone-50 sm:w-auto"
+            >
+              <Download className="h-3.5 w-3.5 shrink-0 text-[#e85d3f]" /> Table 12 HSN/SAC CSV
             </a>
           </div>
         </div>

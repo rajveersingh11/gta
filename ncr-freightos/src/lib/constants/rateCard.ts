@@ -15,6 +15,7 @@ export const DEFAULT_FIRM_SETTINGS: FirmSettings = {
   bank_name_branch: 'HDFC Bank, Sector 63 Noida Branch',
   bank_account_no: 'XXXXXXXXXXXX',
   bank_ifsc: 'HDFC0000001',
+  grap_stage: 'NONE',
 };
 
 export interface FleetSpec {

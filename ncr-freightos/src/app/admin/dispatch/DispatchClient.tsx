@@ -227,8 +227,20 @@ export function DispatchClient({
   );
 
   const selectedVehicle = vehicles.find((v) => v.id === vehicleId);
+  const selectedFleetCount = selectedVehicle
+    ? vehicles.filter((v) =>
+        selectedVehicle.fleet_id && v.fleet_id
+          ? v.fleet_id === selectedVehicle.fleet_id
+          : v.owner_pan === selectedVehicle.owner_pan
+      ).length
+    : undefined;
   const tdsCheck = selectedVehicle
-    ? checkOwnerTdsGuardrail(selectedVehicle, Number(truckHire || 0), bundles)
+    ? checkOwnerTdsGuardrail(
+        selectedVehicle,
+        Number(truckHire || 0),
+        bundles,
+        selectedFleetCount
+      )
     : null;
 
   async function refreshBundles() {
@@ -372,10 +384,10 @@ export function DispatchClient({
             )}
           </button>
           <a
-            href="/api/reports/gstr1?month=all"
+            href="/api/reports/gstr1?month=all&format=b2b"
             className="rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-[#24211f] shadow-sm hover:bg-stone-100"
           >
-            Export GSTR-1 CSV
+            Export GSTR-1 B2B CSV
           </a>
           <button
             type="button"
@@ -386,6 +398,32 @@ export function DispatchClient({
           </button>
         </div>
       </div>
+
+      {/* CAQM / GRAP Stage Active Advisory Banner */}
+      {firm.grap_stage && firm.grap_stage !== 'NONE' && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs font-semibold ${
+            firm.grap_stage === 'STAGE_3' || firm.grap_stage === 'STAGE_4'
+              ? 'border-rose-300 bg-rose-50 text-rose-900'
+              : 'border-amber-300 bg-amber-50 text-amber-900'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              Delhi NCR CAQM {firm.grap_stage.replace('_', ' ')} Active — verify BS-VI / CNG /
+              LNG / EV emission class &amp; valid PUC before assigning vehicles to Delhi entry
+              lanes.
+            </span>
+          </div>
+          <Link
+            href="/admin/masters#firm-settings"
+            className="whitespace-nowrap rounded-lg border border-current px-2.5 py-1 text-[11px] font-bold hover:opacity-80"
+          >
+            Manage Stage
+          </Link>
+        </div>
+      )}
 
       {/* KPI Strip with inline bars */}
       <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-5">

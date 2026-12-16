@@ -2,8 +2,14 @@ import { NextResponse } from 'next/server';
 import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { getServerSession } from '@/lib/auth/session';
 import { recordOperationalAudit } from '@/lib/audit/operations';
-import { getTripBundle, recordPaymentEvent } from '@/lib/data/repository';
+import {
+  getTripBundle,
+  listTripBundles,
+  listVehicles,
+  recordPaymentEvent,
+} from '@/lib/data/repository';
 import { triggerCashfreeImpsTransfer } from '@/lib/cashfree/payouts';
+import { checkOwnerTdsGuardrail } from '@/lib/utils/compliance';
 
 export async function POST(req: Request) {
   try {
@@ -95,6 +101,19 @@ export async function POST(req: Request) {
     }
 
     const transferId = `ADV_${trip.lr_number.replace(/[^A-Z0-9]/g, '')}`;
+    const [allBundles, fleetVehicles] = await Promise.all([
+      listTripBundles(),
+      listVehicles({
+        fleetId: vehicle.fleet_id || undefined,
+        ownerPan: vehicle.owner_pan,
+      }),
+    ]);
+    const tdsAdvisory = checkOwnerTdsGuardrail(
+      vehicle,
+      advanceAmount,
+      allBundles,
+      fleetVehicles.length
+    );
 
     // Phase 1 Manual IMPS/NEFT UTR Recording vs Phase 2 Cashfree Payouts V2
     if (manualUtr && manualUtr.trim().length >= 4) {
@@ -123,6 +142,7 @@ export async function POST(req: Request) {
         transferId,
         utr: manualUtr.trim(),
         amount: advanceAmount,
+        tdsAdvisory,
         bundle: updated,
       });
     }
@@ -179,6 +199,7 @@ export async function POST(req: Request) {
       transferId: cfResult.transferId,
       utr: cfResult.utr,
       amount: advanceAmount,
+      tdsAdvisory,
       bundle: updated,
     });
   } catch (err) {

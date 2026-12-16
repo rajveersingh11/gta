@@ -108,6 +108,15 @@ export function RcmInvoicePDF({ bundle, firm }: RcmInvoicePDFProps) {
   const invDate = financials.invoice_date || trip.trip_date;
   const totalReceived = financials.client_adv_recd + financials.client_bal_recd;
   const netBalance = Math.max(0, financials.total_client_bill - totalReceived);
+  const rcmPayerIsConsignee =
+    trip.gst_payable_by === 'Consignee' && Boolean(trip.consignee_gstin);
+  const rcmPayerName = rcmPayerIsConsignee
+    ? trip.consignee_name || client.company_name
+    : client.company_name;
+  const rcmPayerGstin = rcmPayerIsConsignee
+    ? trip.consignee_gstin!
+    : client.gstin;
+  const rcmStateCode = rcmPayerGstin.slice(0, 2) || client.state_code;
 
   return (
     <Document title={`RCM_Invoice_${invNo}`}>
@@ -131,15 +140,21 @@ export function RcmInvoicePDF({ bundle, firm }: RcmInvoicePDFProps) {
         <View style={styles.row}>
           <View style={[styles.col50, styles.colBorder]}>
             <Text style={{ fontFamily: 'Helvetica-Bold', marginBottom: 4 }}>
-              BILLED TO (RECIPIENT LIABLE FOR 5% RCM GST):
+              BILLED TO / CONSIGNOR &amp; RCM PAYER ({trip.gst_payable_by}):
             </Text>
             <Text style={{ fontFamily: 'Helvetica-Bold', marginBottom: 2 }}>
               {client.company_name}
             </Text>
-            <Text style={{ marginBottom: 3 }}>{client.billing_address}</Text>
-            <Text>
-              GSTIN: {client.gstin} | State Code: {client.state_code}
+            <Text style={{ marginBottom: 2 }}>{client.billing_address}</Text>
+            <Text style={{ marginBottom: 3 }}>
+              Consignor GSTIN: {client.gstin} | State Code: {client.state_code}
             </Text>
+            {trip.consignee_name && (
+              <Text style={{ fontSize: 7.5 }}>
+                Consignee: {trip.consignee_name}
+                {trip.consignee_gstin ? ` (GSTIN: ${trip.consignee_gstin})` : ''}
+              </Text>
+            )}
           </View>
           <View style={styles.col50}>
             <Text style={{ marginBottom: 2 }}>Invoice No.: {invNo}</Text>
@@ -149,7 +164,10 @@ export function RcmInvoicePDF({ bundle, firm }: RcmInvoicePDFProps) {
               Due Date: {financials.due_date || invDate}
             </Text>
             <Text style={{ marginBottom: 2 }}>
-              Place of Supply: State Code {client.state_code}
+              Place of Supply: State Code {rcmStateCode}
+            </Text>
+            <Text style={{ marginBottom: 2 }}>
+              RCM Liable GSTIN: {rcmPayerGstin} ({trip.gst_payable_by})
             </Text>
             <Text style={{ fontFamily: 'Helvetica-Bold' }}>
               Reverse Charge: YES (5% RCM)
@@ -180,10 +198,13 @@ export function RcmInvoicePDF({ bundle, firm }: RcmInvoicePDFProps) {
             </Text>
             <Text style={{ width: '24%' }}>
               {trip.origin_hub} -&gt; {trip.destination_hub}
+              {'\n'}Goods: {trip.goods_description || 'General Cargo'}
               {'\n'}Inv: {trip.party_invoice_no || '-'}
             </Text>
             <Text style={{ width: '10%', textAlign: 'right' }}>
-              {trip.charged_weight_kg || '-'}
+              {trip.actual_weight_kg ? `G:${trip.actual_weight_kg}` : '-'}
+              {'\n'}
+              {trip.charged_weight_kg ? `C:${trip.charged_weight_kg}` : ''}
             </Text>
             <Text style={{ width: '8%', textAlign: 'center' }}>{firm.sac_code}</Text>
             <Text style={{ width: '12%', textAlign: 'right' }}>
@@ -266,7 +287,7 @@ export function RcmInvoicePDF({ bundle, firm }: RcmInvoicePDFProps) {
           </Text>
           <Text style={{ fontSize: 7.5, lineHeight: 1.4 }}>
             1. GST RCM NOTE: GST @ 5% is payable directly by the Recipient (M/s{' '}
-            {client.company_name}, GSTIN: {client.gstin}) under Reverse Charge Mechanism (RCM)
+            {rcmPayerName}, GSTIN: {rcmPayerGstin}, {trip.gst_payable_by}) under Reverse Charge Mechanism (RCM)
             pursuant to Notification No. 13/2017-Central Tax (Rate) & Section 9(3) of CGST Act,
             2017. We have NOT availed any Input Tax Credit (ITC) on inputs/input services used in
             supplying this GTA service.{'\n'}

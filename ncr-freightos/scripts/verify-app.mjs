@@ -643,13 +643,44 @@ async function run() {
       body: JSON.stringify({ tripId: '33333333-3333-4333-8333-333333333302' }),
     });
     assert.equal(payOk.res.status, 200);
+    const payOkJson = JSON.parse(payOk.text);
+    assert.ok(payOkJson.tdsAdvisory, 'Expected tdsAdvisory on advance payout response');
+    assert.equal(typeof payOkJson.tdsAdvisory.suggestedTdsRatePct, 'number');
+    assert.equal(typeof payOkJson.tdsAdvisory.exceedsTenVehicles, 'boolean');
+    assert.equal(typeof payOkJson.tdsAdvisory.invalidPan, 'boolean');
 
-    const csvRes = await fetchText('/api/reports/gstr1?month=all', {
+    const b2bRes = await fetchText('/api/reports/gstr1?month=all&format=b2b', {
       headers: { cookie: adminCookie },
     });
-    assert.equal(csvRes.res.status, 200);
-    assert.ok(csvRes.text.includes('996511'));
-    console.log('✓ Admin Login + 80/20 Payout Guardrails + GSTR-1 CSV verified');
+    assert.equal(b2bRes.res.status, 200);
+    const b2bLines = b2bRes.text.split(/\r?\n/).filter(Boolean);
+    assert.equal(
+      b2bLines[0],
+      'GSTIN/UIN of Recipient,Receiver Name,Invoice Number,Invoice date,Invoice Value,Place Of Supply,Reverse Charge,Applicable % of Tax Rate,Invoice Type,E-Commerce GSTIN,Rate,Taxable Value,Cess Amount',
+      'B2B CSV must match exact 13-column GST Portal Offline Tool header'
+    );
+    assert.ok(!b2bLines[0].includes('SAC'), 'B2B CSV header must not include SAC Code');
+    if (b2bLines.length > 1) {
+      assert.match(
+        b2bLines[1],
+        /,\d{2}-[A-Z][a-z]{2}-\d{4},/,
+        'B2B CSV invoice date must use DD-MMM-YYYY format'
+      );
+      assert.match(
+        b2bLines[1],
+        /,\d{2}-[A-Za-z &]+,Y,,Regular B2B,/,
+        'B2B CSV must include XX-StateName POS, Y reverse charge, blank Applicable %, Regular B2B'
+      );
+    }
+
+    const hsnRes = await fetchText('/api/reports/gstr1?month=all&format=hsn', {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(hsnRes.res.status, 200);
+    assert.ok(hsnRes.text.includes('996511'), 'Table 12 HSN CSV must include SAC 996511');
+    assert.ok(hsnRes.text.includes('OTH-OTHERS'), 'Table 12 HSN CSV must use OTH-OTHERS UQC');
+    assert.ok(hsnRes.text.includes('0.00'), 'Table 12 HSN CSV must report 0.00 tax for RCM');
+    console.log('✓ Admin Login + 80/20 Payout Guardrails (TDS advisory) + GSTR-1 B2B & Table 12 HSN CSV verified');
 
     // 6. Driver PWA zero-rate isolation + Signed Storage upload
     const driverPage = await fetchText(

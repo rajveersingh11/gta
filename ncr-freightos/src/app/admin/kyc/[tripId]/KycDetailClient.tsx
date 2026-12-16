@@ -92,6 +92,13 @@ export function KycDetailClient({
         ok?: boolean;
         utr?: string;
         mode?: string;
+        tdsAdvisory?: {
+          requiresDeclaration?: boolean;
+          exceedsTenVehicles?: boolean;
+          invalidPan?: boolean;
+          suggestedTdsRatePct?: number;
+          warningMessage?: string | null;
+        };
         bundle?: TripBundle;
         error?: string;
       };
@@ -105,6 +112,14 @@ export function KycDetailClient({
         `80% Lorry Advance (${formatINR(requiredAdvance)}) released via ${json.mode} — UTR: ${json.utr}`,
         'success'
       );
+      if (
+        json.tdsAdvisory?.warningMessage &&
+        (json.tdsAdvisory.requiresDeclaration ||
+          json.tdsAdvisory.invalidPan ||
+          json.tdsAdvisory.exceedsTenVehicles)
+      ) {
+        pushToast(json.tdsAdvisory.warningMessage, 'info');
+      }
     } finally {
       setBusy(false);
     }
@@ -374,6 +389,9 @@ export function KycDetailClient({
             boltSealNumber={trip.bolt_seal_number || ''}
             ewayBillNo={trip.eway_bill_no || ''}
             kycComplete={trip.kyc_complete}
+            partyInvoiceDate={trip.party_invoice_date}
+            vehicle={vehicle}
+            grapStage={firm.grap_stage}
             onSave={handleSaveKyc}
           />
         </div>

@@ -27,6 +27,16 @@ const vehicleSchema = z.object({
   tds_declaration_signed: z.boolean().default(false),
   rc_verified_mparivahan: z.boolean().default(false),
   bs6_ncr_compliant: z.boolean().default(true),
+  emission_class: z
+    .enum([
+      'DIESEL_BS6',
+      'CNG',
+      'LNG',
+      'ELECTRIC',
+      'DIESEL_BS4_OR_OLDER',
+    ])
+    .optional(),
+  puc_expiry: z.string().optional().nullable(),
   insurance_expiry: z.string().optional().nullable(),
   fitness_expiry: z.string().optional().nullable(),
 });
@@ -101,6 +111,13 @@ export async function POST(req: Request) {
           ? session.ownerPhone || session.phone || parsed.data.owner_phone
           : parsed.data.owner_phone,
       bank_ifsc: parsed.data.bank_ifsc.toUpperCase(),
+      bs6_ncr_compliant: parsed.data.emission_class
+        ? parsed.data.emission_class !== 'DIESEL_BS4_OR_OLDER'
+        : parsed.data.bs6_ncr_compliant,
+      emission_class:
+        parsed.data.emission_class ||
+        (parsed.data.bs6_ncr_compliant ? 'DIESEL_BS6' : 'DIESEL_BS4_OR_OLDER'),
+      puc_expiry: parsed.data.puc_expiry || null,
       is_blacklisted: false,
     });
     await recordOperationalAudit(req, session, {
@@ -134,15 +151,36 @@ export async function PATCH(req: Request) {
       tds_declaration_signed?: boolean;
       rc_verified_mparivahan?: boolean;
       bs6_ncr_compliant?: boolean;
+      emission_class?: 'DIESEL_BS6' | 'CNG' | 'LNG' | 'ELECTRIC' | 'DIESEL_BS4_OR_OLDER';
+      puc_expiry?: string | null;
       is_blacklisted?: boolean;
     };
     if (!body.id) {
       return NextResponse.json({ error: 'Vehicle id required' }, { status: 400 });
     }
+    const allowedEmissions = [
+      'DIESEL_BS6',
+      'CNG',
+      'LNG',
+      'ELECTRIC',
+      'DIESEL_BS4_OR_OLDER',
+    ] as const;
+    if (
+      body.emission_class !== undefined &&
+      !allowedEmissions.includes(body.emission_class)
+    ) {
+      return NextResponse.json({ error: 'Invalid emission class' }, { status: 400 });
+    }
+    const derivedBs6 =
+      body.emission_class !== undefined
+        ? body.emission_class !== 'DIESEL_BS4_OR_OLDER'
+        : body.bs6_ncr_compliant;
     const updated = await updateVehicleCompliance(body.id, {
       tds_declaration_signed: body.tds_declaration_signed,
       rc_verified_mparivahan: body.rc_verified_mparivahan,
-      bs6_ncr_compliant: body.bs6_ncr_compliant,
+      bs6_ncr_compliant: derivedBs6,
+      emission_class: body.emission_class,
+      puc_expiry: body.puc_expiry,
       is_blacklisted: body.is_blacklisted,
     });
     await recordOperationalAudit(req, session, {

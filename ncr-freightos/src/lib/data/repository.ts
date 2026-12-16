@@ -985,7 +985,17 @@ export async function createVehicleRecord(
 
 export async function updateVehicleCompliance(
   vehicleId: string,
-  patch: Partial<Pick<Vehicle, 'tds_declaration_signed' | 'rc_verified_mparivahan' | 'bs6_ncr_compliant' | 'is_blacklisted'>>
+  patch: Partial<
+    Pick<
+      Vehicle,
+      | 'tds_declaration_signed'
+      | 'rc_verified_mparivahan'
+      | 'bs6_ncr_compliant'
+      | 'emission_class'
+      | 'puc_expiry'
+      | 'is_blacklisted'
+    >
+  >
 ): Promise<Vehicle> {
   if (!isSupabaseAdminConfigured()) {
     const db = readSandboxDb();
