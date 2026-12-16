@@ -8,6 +8,7 @@ coverage/
 .data/
 .env*
 !.env.local.example
+!.env.production.example
 *.pem
 
 # OS / TypeScript caches
