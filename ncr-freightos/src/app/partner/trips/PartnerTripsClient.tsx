@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { PartnerDriver, TripBundle } from '@/types/freight';
 import { formatINR, formatWhatsAppUrl } from '@/lib/utils/compliance';
+import { computeDetentionStatus } from '@/lib/utils/operations';
 import { PodStatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/components/ui/ToastProvider';
 import { TripCancellationRequest } from '@/components/operations/TripCancellationRequest';
@@ -244,6 +245,32 @@ export function PartnerTripsClient({
                     <Lock className="h-3.5 w-3.5" /> Pending Gate KYC
                   </span>
                 )}
+
+                {b.trip.reported_at && (() => {
+                  const det = computeDetentionStatus({
+                    reportedAt: b.trip.reported_at,
+                    unloadedAt: b.trip.unloaded_at,
+                    freeHours: b.trip.detention_free_hours ?? 24,
+                  });
+                  return (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[10px] font-bold ${
+                        det.state === 'DETENTION_ACTIVE'
+                          ? 'bg-rose-100 text-rose-800'
+                          : det.state === 'CLOSED'
+                            ? 'bg-stone-200 text-stone-700'
+                            : 'bg-sky-100 text-sky-800'
+                      }`}
+                    >
+                      <Clock className="h-3 w-3" />
+                      {det.state === 'DETENTION_ACTIVE'
+                        ? `Halting: ${det.billableHours}h over ${det.freeHours}h free (${det.billableDays}d)`
+                        : det.state === 'CLOSED'
+                          ? `Wait: ${det.elapsedHours}h (${det.freeHours}h free)`
+                          : `Free wait: ${det.remainingFreeHours}h left`}
+                    </span>
+                  );
+                })()}
 
                 {advPaid > 0 ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-700 px-2.5 py-1 font-bold text-white">

@@ -85,6 +85,12 @@ export function recomputeFinancials(f: TripFinancials): TripFinancials {
   };
 }
 
+function isoDaysFromToday(days: number): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 export function createInitialSandboxDb(): SandboxDatabase {
   const clients: Client[] = [
     {
@@ -101,6 +107,8 @@ export function createInitialSandboxDb(): SandboxDatabase {
       virtual_account_no: 'NCRVAAPEX01',
       payment_terms: '80% Advance / 20% POD',
       credit_days: 7,
+      credit_limit_inr: 250000,
+      credit_hold: false,
       is_rcm_applicable: true,
       created_at: '2026-12-01T09:00:00.000Z',
     },
@@ -118,6 +126,8 @@ export function createInitialSandboxDb(): SandboxDatabase {
       virtual_account_no: 'NCRVASGC002',
       payment_terms: '80% Advance / 20% POD',
       credit_days: 7,
+      credit_limit_inr: null,
+      credit_hold: false,
       is_rcm_applicable: true,
       created_at: '2026-12-02T09:00:00.000Z',
     },
@@ -135,6 +145,8 @@ export function createInitialSandboxDb(): SandboxDatabase {
       virtual_account_no: 'NCRVAVMI003',
       payment_terms: '80% Advance / 20% POD',
       credit_days: 10,
+      credit_limit_inr: 500000,
+      credit_hold: false,
       is_rcm_applicable: true,
       created_at: '2026-12-03T09:00:00.000Z',
     },
@@ -234,6 +246,10 @@ export function createInitialSandboxDb(): SandboxDatabase {
       kyc_complete: true,
       reported_at: '2026-12-11T11:15:00.000Z',
       unloaded_at: '2026-12-12T15:40:00.000Z',
+      pod_otp_code: '619402',
+      pod_otp_verified_at: '2026-12-12T15:35:00.000Z',
+      pod_otp_attempts: 0,
+      detention_free_hours: 24,
       pod_status: 'Digital POD',
       created_at: '2026-12-11T09:30:00.000Z',
     },
@@ -266,6 +282,10 @@ export function createInitialSandboxDb(): SandboxDatabase {
       kyc_checklist: buildKycState(10),
       kyc_complete: true,
       reported_at: '2026-12-13T10:00:00.000Z',
+      pod_otp_code: '482913',
+      pod_otp_verified_at: null,
+      pod_otp_attempts: 0,
+      detention_free_hours: 24,
       pod_status: 'Gate KYC',
       created_at: '2026-12-13T08:45:00.000Z',
     },
@@ -297,6 +317,10 @@ export function createInitialSandboxDb(): SandboxDatabase {
       gst_payable_by: 'Consignor',
       kyc_checklist: buildKycState(7),
       kyc_complete: false,
+      pod_otp_code: '731054',
+      pod_otp_verified_at: null,
+      pod_otp_attempts: 0,
+      detention_free_hours: 24,
       pod_status: 'Booked',
       created_at: '2026-12-13T12:10:00.000Z',
     },
@@ -330,6 +354,10 @@ export function createInitialSandboxDb(): SandboxDatabase {
       kyc_complete: true,
       reported_at: '2026-12-08T09:00:00.000Z',
       unloaded_at: '2026-12-10T11:00:00.000Z',
+      pod_otp_code: '904218',
+      pod_otp_verified_at: '2026-12-10T10:55:00.000Z',
+      pod_otp_attempts: 0,
+      detention_free_hours: 24,
       pod_status: 'Settled',
       created_at: '2026-12-08T08:00:00.000Z',
     },
@@ -341,7 +369,7 @@ export function createInitialSandboxDb(): SandboxDatabase {
       trip_id: trips[0].id,
       invoice_no: 'INV/26-27/0001',
       invoice_date: '2026-12-12',
-      due_date: '2026-12-19',
+      due_date: isoDaysFromToday(7),
       client_freight: 22000,
       client_halting: 0,
       extra_charges: 0,
@@ -366,7 +394,7 @@ export function createInitialSandboxDb(): SandboxDatabase {
       trip_id: trips[1].id,
       invoice_no: 'INV/26-27/0002',
       invoice_date: '2026-12-13',
-      due_date: '2026-12-20',
+      due_date: isoDaysFromToday(10),
       client_freight: 14200,
       client_halting: 0,
       extra_charges: 0,

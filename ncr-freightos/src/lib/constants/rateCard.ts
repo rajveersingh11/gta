@@ -16,6 +16,7 @@ export const DEFAULT_FIRM_SETTINGS: FirmSettings = {
   bank_account_no: 'XXXXXXXXXXXX',
   bank_ifsc: 'HDFC0000001',
   grap_stage: 'NONE',
+  detention_free_hours_default: 24,
 };
 
 export interface FleetSpec {

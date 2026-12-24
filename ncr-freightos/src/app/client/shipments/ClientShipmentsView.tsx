@@ -1,11 +1,13 @@
 'use client';
 
 import React, { useState } from 'react';
-import { AlertTriangle, Lock, ShieldCheck, Truck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, Copy, KeyRound, Lock, ShieldCheck, Truck } from 'lucide-react';
 import { PodStatus, TripBundle } from '@/types/freight';
 import { formatINR } from '@/lib/utils/compliance';
+import { computeDetentionStatus } from '@/lib/utils/operations';
 import { PhotoLightbox } from '@/components/ui/PhotoLightbox';
 import { PodStatusBadge } from '@/components/ui/StatusBadge';
+import { useToast } from '@/components/ui/ToastProvider';
 import { NotificationPreferences } from '@/app/client/shipments/NotificationPreferences';
 import { TripCancellationRequest } from '@/components/operations/TripCancellationRequest';
 import { ExceptionNoticesBanner } from '@/components/client/ExceptionNoticesBanner';
@@ -34,6 +36,7 @@ const MILESTONES: Array<{ label: string; statuses: PodStatus[] }> = [
 ];
 
 export function ClientShipmentsView({ bundles }: { bundles: TripBundle[] }) {
+  const { pushToast } = useToast();
   const [lightbox, setLightbox] = useState<{ src: string; label: string } | null>(
     null
   );
@@ -180,6 +183,65 @@ export function ClientShipmentsView({ bundles }: { bundles: TripBundle[] }) {
                 )}
               </div>
             </div>
+
+            {(b.trip.pod_otp_code || b.trip.pod_otp_verified_at || b.trip.reported_at) && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 bg-amber-50/60 px-3 py-2 text-xs">
+                {b.trip.pod_otp_verified_at ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-800">
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Consignee e-POD OTP Verified
+                  </span>
+                ) : b.trip.pod_otp_code ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 font-semibold text-stone-700">
+                      <KeyRound className="h-3.5 w-3.5 text-[#e85d3f]" />
+                      Consignee Delivery OTP:
+                    </span>
+                    <span className="rounded-lg bg-[#24211f] px-2.5 py-0.5 font-mono text-xs font-extrabold tracking-widest text-[#f4d06f]">
+                      {b.trip.pod_otp_code}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(b.trip.pod_otp_code || '');
+                        pushToast('Delivery OTP copied — share with consignee receiver only.', 'success');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2 py-0.5 text-[10px] font-bold text-stone-700 hover:bg-stone-100"
+                    >
+                      <Copy className="h-3 w-3" /> Copy
+                    </button>
+                    <span className="text-[11px] text-stone-500">
+                      Share only with unloading gate receiver to confirm delivery.
+                    </span>
+                  </div>
+                ) : null}
+
+                {b.trip.reported_at && (() => {
+                  const det = computeDetentionStatus({
+                    reportedAt: b.trip.reported_at,
+                    unloadedAt: b.trip.unloaded_at,
+                    freeHours: b.trip.detention_free_hours ?? 24,
+                  });
+                  return (
+                    <span
+                      className={`ml-auto inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold ${
+                        det.state === 'DETENTION_ACTIVE'
+                          ? 'bg-rose-100 text-rose-800'
+                          : det.state === 'CLOSED'
+                            ? 'bg-stone-200 text-stone-700'
+                            : 'bg-sky-100 text-sky-800'
+                      }`}
+                    >
+                      <Clock className="h-3 w-3" />
+                      {det.state === 'DETENTION_ACTIVE'
+                        ? `Detention: ${det.billableHours}h over ${det.freeHours}h free (${det.billableDays}d)`
+                        : det.state === 'CLOSED'
+                          ? `Gate wait: ${det.elapsedHours}h (${det.freeHours}h free)`
+                          : `Free time: ${det.remainingFreeHours}h left`}
+                    </span>
+                  );
+                })()}
+              </div>
+            )}
 
             {(b.trip.empty_photo_url ||
               b.trip.loading_100_photo_url ||

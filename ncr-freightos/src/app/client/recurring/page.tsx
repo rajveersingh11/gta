@@ -5,7 +5,9 @@ import {
   getClientById,
   listClientLocations,
   listRecurringBookingTemplates,
+  listTripBundles,
 } from '@/lib/data/repository';
+import { evaluateClientCreditGate } from '@/lib/utils/operations';
 import { RecurringBookingsClient } from '@/app/client/recurring/RecurringBookingsClient';
 
 export const dynamic = 'force-dynamic';
@@ -15,12 +17,14 @@ export default async function ClientRecurringPage() {
   if (!session || session.role !== 'client' || !session.clientId) {
     redirect('/login?portal=client&next=/client/recurring');
   }
-  const [client, locations, templates] = await Promise.all([
+  const [client, locations, templates, bundles] = await Promise.all([
     getClientById(session.clientId),
     listClientLocations(session.clientId),
     listRecurringBookingTemplates(session.clientId),
+    listTripBundles({ clientId: session.clientId }),
   ]);
   if (!client) redirect('/login?portal=client&next=/client/recurring');
+  const creditGate = evaluateClientCreditGate({ client, bundles });
 
   const safeTemplates = templates.map((t) => ({
     id: t.id,
@@ -50,6 +54,7 @@ export default async function ClientRecurringPage() {
       locations={locations}
       initialTemplates={safeTemplates}
       defaultRunDate={new Date().toISOString().slice(0, 10)}
+      creditGate={creditGate}
     />
   );
 }

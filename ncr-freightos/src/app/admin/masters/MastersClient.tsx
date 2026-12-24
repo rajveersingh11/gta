@@ -12,6 +12,7 @@ import {
   VehicleType,
 } from '@/types/freight';
 import { formatINR } from '@/lib/utils/compliance';
+import { evaluateClientCreditGate } from '@/lib/utils/operations';
 
 export function MastersClient({
   initialClients,
@@ -36,6 +37,8 @@ export function MastersClient({
   const [hub, setHub] = useState('Noida Sector 63');
   const [address, setAddress] = useState('');
   const [whatsapp, setWhatsapp] = useState('+91');
+  const [newCreditLimit, setNewCreditLimit] = useState('');
+  const [creditLimitDrafts, setCreditLimitDrafts] = useState<Record<string, string>>({});
 
   // Add vehicle form
   const [vehNo, setVehNo] = useState('');
@@ -64,6 +67,8 @@ export function MastersClient({
           industrial_hub: hub,
           billing_address: address,
           dispatch_whatsapp: whatsapp,
+          credit_limit_inr:
+            newCreditLimit.trim() === '' ? null : Number(newCreditLimit),
         }),
       });
       const json = (await res.json()) as { client?: Client; error?: string };
@@ -72,6 +77,7 @@ export function MastersClient({
       setCompanyName('');
       setGstin('');
       setAddress('');
+      setNewCreditLimit('');
       setMsg('Factory client added.');
     } catch (err) {
       setMsg(err instanceof Error ? err.message : 'Error adding client');
@@ -116,6 +122,31 @@ export function MastersClient({
       setMsg('Verified vehicle added.');
     } catch (err) {
       setMsg(err instanceof Error ? err.message : 'Error adding vehicle');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUpdateClientCredit(
+    client: Client,
+    patch: { credit_limit_inr?: number | null; credit_hold?: boolean }
+  ) {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch('/api/clients', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: client.id, ...patch }),
+      });
+      const json = (await res.json()) as { client?: Client; error?: string };
+      if (!res.ok || !json.client) {
+        throw new Error(json.error || 'Failed to update client credit controls');
+      }
+      setClients((prev) => prev.map((x) => (x.id === client.id ? json.client! : x)));
+      setMsg(`Credit controls updated for ${client.company_name}.`);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Error updating credit controls');
     } finally {
       setBusy(false);
     }
@@ -233,24 +264,96 @@ export function MastersClient({
             Onboarded SME Factory Clients ({clients.length})
           </h2>
           <div className="mt-3 space-y-2.5">
-            {clients.map((c) => (
-              <div
-                key={c.id}
-                className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-[#24211f]">{c.company_name}</span>
-                  <span className="rounded bg-[#24211f] px-2 py-0.5 font-mono text-[10px] text-[#f4d06f]">
-                    GSTIN: {c.gstin}
-                  </span>
+            {clients.map((c) => {
+              const gate = evaluateClientCreditGate({ client: c, bundles });
+              const draftVal =
+                creditLimitDrafts[c.id] ??
+                (c.credit_limit_inr !== null && c.credit_limit_inr !== undefined
+                  ? String(c.credit_limit_inr)
+                  : '');
+              return (
+                <div
+                  key={c.id}
+                  className={`rounded-xl border p-3 text-xs ${
+                    c.credit_hold
+                      ? 'border-rose-300 bg-rose-50/60'
+                      : 'border-stone-200 bg-stone-50'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-[#24211f]">{c.company_name}</span>
+                      {c.credit_hold && (
+                        <span className="rounded-full bg-rose-600 px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                          CREDIT HOLD
+                        </span>
+                      )}
+                      {gate.overdueCount > 0 && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                          {gate.overdueCount} OVERDUE
+                        </span>
+                      )}
+                    </div>
+                    <span className="rounded bg-[#24211f] px-2 py-0.5 font-mono text-[10px] text-[#f4d06f]">
+                      GSTIN: {c.gstin}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-stone-600">{c.billing_address}</div>
+                  <div className="mt-1 font-mono text-[11px] text-stone-500">
+                    Hub: {c.industrial_hub} • VA: {c.virtual_account_no || 'Manual NEFT'} •{' '}
+                    {c.payment_terms} • Exposure: {formatINR(gate.outstandingInr)} /{' '}
+                    {c.credit_limit_inr !== null && c.credit_limit_inr !== undefined
+                      ? formatINR(Number(c.credit_limit_inr))
+                      : 'Unlimited'}
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-stone-200 pt-2">
+                    <label className="text-[10px] font-semibold text-stone-600">
+                      Credit Limit (INR, blank = unlimited):
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      placeholder="Unlimited"
+                      value={draftVal}
+                      onChange={(e) =>
+                        setCreditLimitDrafts((prev) => ({
+                          ...prev,
+                          [c.id]: e.target.value,
+                        }))
+                      }
+                      className="w-28 rounded border border-stone-300 bg-white px-2 py-1 font-mono text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        handleUpdateClientCredit(c, {
+                          credit_limit_inr:
+                            draftVal.trim() === '' ? null : Number(draftVal),
+                        })
+                      }
+                      className="rounded border border-stone-300 bg-white px-2.5 py-1 text-[10px] font-bold hover:bg-stone-100"
+                    >
+                      Save Limit
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        handleUpdateClientCredit(c, { credit_hold: !c.credit_hold })
+                      }
+                      className={`ml-auto rounded px-2.5 py-1 text-[10px] font-bold ${
+                        c.credit_hold
+                          ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                          : 'bg-rose-600 text-white hover:bg-rose-700'
+                      }`}
+                    >
+                      {c.credit_hold ? 'Release Hold' : 'Place Credit Hold'}
+                    </button>
+                  </div>
                 </div>
-                <div className="mt-1 text-stone-600">{c.billing_address}</div>
-                <div className="mt-1 font-mono text-[11px] text-stone-500">
-                  Hub: {c.industrial_hub} • VA: {c.virtual_account_no || 'Manual NEFT'} •{' '}
-                  {c.payment_terms}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -292,6 +395,14 @@ export function MastersClient({
             placeholder="Dispatch WhatsApp (+91...)"
             value={whatsapp}
             onChange={(e) => setWhatsapp(e.target.value)}
+            className="w-full rounded-lg border border-stone-300 p-2 font-mono"
+          />
+          <input
+            type="number"
+            min={0}
+            placeholder="Optional Credit Limit (INR, blank = unlimited)"
+            value={newCreditLimit}
+            onChange={(e) => setNewCreditLimit(e.target.value)}
             className="w-full rounded-lg border border-stone-300 p-2 font-mono"
           />
           <button
@@ -617,6 +728,27 @@ export function MastersClient({
               <option value="STAGE_3">GRAP Stage III (Severe — BS-IV Blocked)</option>
               <option value="STAGE_4">GRAP Stage IV (Severe+ — Strict Clean-Fuel Only)</option>
             </select>
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold">
+              Default Free Gate Waiting Hours (1–168h)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={168}
+              value={firm.detention_free_hours_default ?? 24}
+              onChange={(e) =>
+                setFirm({
+                  ...firm,
+                  detention_free_hours_default: Math.max(
+                    1,
+                    Math.min(168, Number(e.target.value || 24))
+                  ),
+                })
+              }
+              className="w-full rounded-lg border border-stone-300 p-2 font-mono"
+            />
           </div>
         </div>
 

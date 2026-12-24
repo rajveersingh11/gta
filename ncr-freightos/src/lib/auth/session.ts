@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { cache } from 'react';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { SessionContext, UserRole } from '@/types/freight';
@@ -119,11 +120,14 @@ async function isSessionActive(payload: SessionTokenPayload): Promise<boolean> {
     return isPortalUserStillAuthorized(payload.session);
   }
 
-  const { data, error } = await createSupabaseAdminClient()
-    .from('auth_sessions')
-    .select('user_id, role, expires_at, revoked_at')
-    .eq('id', payload.sessionId)
-    .maybeSingle();
+  const [{ data, error }, stillAuthorized] = await Promise.all([
+    createSupabaseAdminClient()
+      .from('auth_sessions')
+      .select('user_id, role, expires_at, revoked_at')
+      .eq('id', payload.sessionId)
+      .maybeSingle(),
+    isPortalUserStillAuthorized(payload.session),
+  ]);
   if (error) throw new Error(`Unable to validate session: ${error.message}`);
   if (
     !data ||
@@ -134,7 +138,7 @@ async function isSessionActive(payload: SessionTokenPayload): Promise<boolean> {
   ) {
     return false;
   }
-  return isPortalUserStillAuthorized(payload.session);
+  return stillAuthorized;
 }
 
 export async function createSessionToken(session: SessionContext): Promise<string> {
@@ -167,12 +171,12 @@ export async function createSessionToken(session: SessionContext): Promise<strin
   return `${encodedPayload}.${signPayload(encodedPayload)}`;
 }
 
-export async function getServerSession(): Promise<SessionContext | null> {
+export const getServerSession = cache(async (): Promise<SessionContext | null> => {
   const cookieStore = await cookies();
   const payload = parseToken(cookieStore.get(SESSION_COOKIE_NAME)?.value);
   if (!payload || !(await isSessionActive(payload))) return null;
   return payload.session;
-}
+});
 
 export async function revokeSessionToken(token: string | undefined): Promise<void> {
   const payload = parseToken(token);

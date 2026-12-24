@@ -1365,6 +1365,270 @@ async function run() {
     );
     console.log('✓ Wave D2: Normalized fleets, duplicate-PAN 409 guard & cross-fleet isolation verified');
 
+    // 15. P1 Operational Guardrails: Detention Config, Credit Gate, and OTP-verified e-POD
+    const badFreeHoursLow = await fetchText('/api/firm-settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ detention_free_hours_default: 0 }),
+    });
+    assert.equal(badFreeHoursLow.res.status, 400);
+
+    const badFreeHoursHigh = await fetchText('/api/firm-settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ detention_free_hours_default: 200 }),
+    });
+    assert.equal(badFreeHoursHigh.res.status, 400);
+
+    const setFreeHours = await fetchText('/api/firm-settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ detention_free_hours_default: 36 }),
+    });
+    assert.equal(setFreeHours.res.status, 200);
+    assert.equal(JSON.parse(setFreeHours.text).settings.detention_free_hours_default, 36);
+
+    const clientCreditPatchForbidden = await fetchText('/api/clients', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({ client_id: '11111111-1111-4111-8111-111111111101', credit_hold: false }),
+    });
+    assert.equal(clientCreditPatchForbidden.res.status, 403);
+
+    const badCreditLimit = await fetchText('/api/clients', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ client_id: '11111111-1111-4111-8111-111111111101', credit_limit_inr: -500 }),
+    });
+    assert.equal(badCreditLimit.res.status, 400);
+
+    const holdApex = await fetchText('/api/clients', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ client_id: '11111111-1111-4111-8111-111111111101', credit_hold: true }),
+    });
+    assert.equal(holdApex.res.status, 200);
+    assert.equal(JSON.parse(holdApex.text).client.credit_hold, true);
+
+    const clientBlockedBook = await fetchText('/api/trips', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        client_id: '11111111-1111-4111-8111-111111111101',
+        driver_name: 'Blocked Driver',
+        driver_phone: '+919800112233',
+        origin_hub: 'Noida Sec-63',
+        destination_hub: 'Jaipur',
+        client_freight: 15000,
+        truck_hire: 13000,
+      }),
+    });
+    assert.equal(clientBlockedBook.res.status, 402, `Expected 402 on credit hold, got ${clientBlockedBook.res.status}`);
+
+    const recHoldCreate = await fetchText('/api/client/recurring-bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        title: 'Credit Hold Check Template',
+        vehicleType: '20ft Closed',
+        originHub: 'Noida Sector 63, UP',
+        destinationHub: 'Jaipur (VKI / Sitapura)',
+        clientFreight: 17200,
+        frequency: 'WEEKLY',
+        dayOfWeek: 1,
+        nextRunDate: '2026-12-28',
+      }),
+    });
+    assert.equal(recHoldCreate.res.status, 201);
+    const recHoldTpl = JSON.parse(recHoldCreate.text).template;
+    const recHoldRun = await fetchText('/api/client/recurring-bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({ action: 'run_now', templateId: recHoldTpl.id, runDate: '2026-12-24' }),
+    });
+    assert.equal(recHoldRun.res.status, 402, 'Recurring run_now must return 402 on credit hold');
+
+    const adminNeedsOverride = await fetchText('/api/trips', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        client_id: '11111111-1111-4111-8111-111111111101',
+        driver_name: 'Override Test Driver',
+        driver_phone: '+919800112244',
+        origin_hub: 'Noida Sec-63',
+        destination_hub: 'Jaipur',
+        client_freight: 15000,
+        truck_hire: 13000,
+      }),
+    });
+    assert.equal(adminNeedsOverride.res.status, 409, 'Admin booking on held client requires override');
+
+    const adminWithOverride = await fetchText('/api/trips', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        client_id: '11111111-1111-4111-8111-111111111101',
+        driver_name: 'Override Test Driver',
+        driver_phone: '+919800112244',
+        origin_hub: 'Noida Sec-63',
+        destination_hub: 'Jaipur',
+        client_freight: 15000,
+        truck_hire: 13000,
+        admin_credit_override: true,
+      }),
+    });
+    assert.equal(adminWithOverride.res.status, 201, `Admin override booking failed: ${adminWithOverride.text}`);
+    const p1Trip = JSON.parse(adminWithOverride.text).bundle.trip;
+    assert.equal(p1Trip.detention_free_hours, 36, 'New trip must inherit firm detention_free_hours_default');
+    assert.match(String(p1Trip.pod_otp_code || ''), /^\d{6}$/, 'New trip must auto-generate 6-digit e-POD OTP');
+
+    const overrideDetention = await fetchText(`/api/trips/${p1Trip.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ action: 'update_kyc', detention_free_hours: 18 }),
+    });
+    assert.equal(overrideDetention.res.status, 200);
+    assert.equal(JSON.parse(overrideDetention.text).bundle.trip.detention_free_hours, 18);
+
+    // Release hold and test credit_limit_inr enforcement
+    const limitApex = await fetchText('/api/clients', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        client_id: '11111111-1111-4111-8111-111111111101',
+        credit_hold: false,
+        credit_limit_inr: 20000,
+      }),
+    });
+    assert.equal(limitApex.res.status, 200);
+
+    const clientOverLimit = await fetchText('/api/trips', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: apexCookie },
+      body: JSON.stringify({
+        client_id: '11111111-1111-4111-8111-111111111101',
+        driver_name: 'Limit Test Driver',
+        driver_phone: '+919800112255',
+        origin_hub: 'Noida Sec-63',
+        destination_hub: 'Jaipur',
+        client_freight: 10000,
+        truck_hire: 8500,
+      }),
+    });
+    assert.equal(clientOverLimit.res.status, 402, 'Client booking exceeding credit_limit_inr must return 402');
+
+    // e-POD OTP privacy isolation checks
+    const adminTripOtp = await fetchText('/api/trips/33333333-3333-4333-8333-333333333302', {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(JSON.parse(adminTripOtp.text).bundle.trip.pod_otp_code, '482913');
+
+    const partnerTripsCheck = await fetchText('/api/trips', {
+      headers: { cookie: sharmaCookie },
+    });
+    assert.ok(!partnerTripsCheck.text.includes('482913'), 'Partner API must never leak pod_otp_code');
+    assert.ok(!partnerTripsCheck.text.includes('pod_otp_code'), 'Partner API must not include pod_otp_code key');
+
+    const driverHtmlCheck = await fetchText(
+      '/driver/trip/33333333-3333-4333-8333-333333333302?token=drv-token-0002'
+    );
+    assert.equal(driverHtmlCheck.res.status, 200);
+    assert.ok(!driverHtmlCheck.text.includes('482913'), 'Driver PWA must never leak pod_otp_code');
+    assert.ok(!driverHtmlCheck.text.includes('pod_otp_code'), 'Driver PWA must not include pod_otp_code key');
+
+    const trackOtpCheck = await fetchText('/api/track?lr=GTA/26-27/0002');
+    assert.equal(trackOtpCheck.res.status, 200);
+    assert.ok(!trackOtpCheck.text.includes('482913'), 'Public track API must never leak pod_otp_code');
+
+    // e-POD OTP enforcement, 5-attempt lockout, admin reset & successful closure
+    const podImgForm = new FormData();
+    podImgForm.append(
+      'file',
+      new Blob([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46])], {
+        type: 'image/jpeg',
+      }),
+      'pod.jpg'
+    );
+    podImgForm.append('bucket', 'pod-photos');
+    podImgForm.append('key', 'pod');
+    podImgForm.append('tripId', '33333333-3333-4333-8333-333333333302');
+    podImgForm.append('driverToken', 'drv-token-0002');
+    const podImgUpload = await fetch(`${BASE_URL}/api/storage/upload`, {
+      method: 'POST',
+      headers: { origin: BASE_URL, 'x-real-ip': TEST_CLIENT_IP },
+      body: podImgForm,
+    });
+    assert.equal(podImgUpload.status, 200, 'Driver POD photo upload to storage must succeed');
+    const podImgRef = (await podImgUpload.json()).storageRef;
+
+    const podNoOtp = await fetchText('/api/trips/33333333-3333-4333-8333-333333333302', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'upload_photo',
+        photoSlot: 'pod',
+        photoUrl: podImgRef,
+        driverToken: 'drv-token-0002',
+      }),
+    });
+    assert.equal(podNoOtp.res.status, 400, 'Driver POD closure without OTP must return 400');
+
+    for (let i = 0; i < 5; i += 1) {
+      const wrongOtp = await fetchText('/api/trips/33333333-3333-4333-8333-333333333302', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'upload_photo',
+          photoSlot: 'pod',
+          photoUrl: podImgRef,
+          driverToken: 'drv-token-0002',
+          podOtp: '000000',
+        }),
+      });
+      assert.equal(wrongOtp.res.status, 400, `Wrong OTP attempt ${i + 1} must return 400`);
+    }
+
+    const lockedOtp = await fetchText('/api/trips/33333333-3333-4333-8333-333333333302', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'upload_photo',
+        photoSlot: 'pod',
+        photoUrl: podImgRef,
+        driverToken: 'drv-token-0002',
+        podOtp: '482913',
+      }),
+    });
+    assert.equal(lockedOtp.res.status, 429, 'Locked OTP after 5 failures must return 429');
+
+    const resetOtpRes = await fetchText('/api/trips/33333333-3333-4333-8333-333333333302', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ action: 'reset_pod_otp' }),
+    });
+    assert.equal(resetOtpRes.res.status, 200);
+    const freshOtp = JSON.parse(resetOtpRes.text).bundle.trip.pod_otp_code;
+    assert.match(String(freshOtp), /^\d{6}$/);
+    assert.equal(JSON.parse(resetOtpRes.text).bundle.trip.pod_otp_attempts, 0);
+
+    const podOtpOk = await fetchText('/api/trips/33333333-3333-4333-8333-333333333302', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'upload_photo',
+        photoSlot: 'pod',
+        photoUrl: podImgRef,
+        driverToken: 'drv-token-0002',
+        podOtp: freshOtp,
+      }),
+    });
+    assert.equal(podOtpOk.res.status, 200, `Valid OTP POD closure failed: ${podOtpOk.text}`);
+    const closedDriverTrip = JSON.parse(podOtpOk.text).driverTrip;
+    assert.equal(closedDriverTrip.pod_status, 'Digital POD');
+    assert.ok(closedDriverTrip.pod_otp_verified_at);
+    assert.equal(closedDriverTrip.pod_otp_code, undefined);
+    console.log('✓ P1 Guardrails: Detention config, Credit hold/limit gate, and OTP-verified e-POD verified');
+
     console.log('\nALL AUTH, STORAGE, HALTING, WEBSITE, AND PORTAL CHECKS PASSED!');
   } finally {
     const storageDir = path.join(process.cwd(), '.data', 'storage');

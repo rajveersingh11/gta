@@ -11,7 +11,13 @@ export default async function ClientShipmentsPage() {
   if (!session || session.role !== 'client' || !session.clientId) {
     redirect('/login?portal=client&next=/client/shipments');
   }
-  const bundles = await listTripBundles({ clientId: session.clientId });
+  const bundles = (await listTripBundles({ clientId: session.clientId })).map((b) => ({
+    ...b,
+    trip: {
+      ...b.trip,
+      driver_token: '',
+    },
+  }));
 
   return <ClientShipmentsView bundles={bundles} />;
 }

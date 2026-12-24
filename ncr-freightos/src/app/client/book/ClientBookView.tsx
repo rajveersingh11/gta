@@ -3,10 +3,11 @@
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { CheckCircle2, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { Client, ClientLocation, FirmSettings, VehicleType } from '@/types/freight';
 import { FLEET_MATRIX, NCR_BENCHMARK_LANES } from '@/lib/constants/rateCard';
 import { formatINR } from '@/lib/utils/compliance';
+import { ClientCreditGateResult } from '@/lib/utils/operations';
 import { useToast } from '@/components/ui/ToastProvider';
 
 function ContainerSilhouette({
@@ -46,9 +47,11 @@ function ContainerSilhouette({
 export function ClientBookView({
   client,
   firm,
+  creditGate,
 }: {
   client: Client;
   firm: FirmSettings;
+  creditGate: ClientCreditGateResult;
 }) {
   const router = useRouter();
   const { pushToast } = useToast();
@@ -105,6 +108,10 @@ export function ClientBookView({
   const estimatedQuote = lane.rates[vehicleType].quote;
   const adv80 = Math.round(estimatedQuote * 0.8);
   const bal20 = estimatedQuote - adv80;
+  const projectedWithQuote = creditGate.outstandingInr + estimatedQuote;
+  const limitExceededForQuote =
+    creditGate.creditLimitInr !== null && projectedWithQuote > creditGate.creditLimitInr;
+  const bookingBlocked = !creditGate.allowed || limitExceededForQuote;
 
   async function handleBook(e: React.FormEvent) {
     e.preventDefault();
@@ -191,6 +198,39 @@ export function ClientBookView({
           RCM (0% TDS u/s 393(4))
         </p>
       </div>
+
+      {bookingBlocked && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-2xl border border-rose-300 bg-rose-50 p-4 text-xs font-semibold text-rose-900"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+          <div className="space-y-1">
+            <div className="font-extrabold">New Self-Bookings Temporarily Blocked</div>
+            <ul className="list-disc pl-4 font-normal">
+              {creditGate.reasons.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+              {creditGate.allowed && limitExceededForQuote && (
+                <li>
+                  Projected exposure {formatINR(projectedWithQuote)} exceeds credit limit{' '}
+                  {formatINR(creditGate.creditLimitInr!)}.
+                </li>
+              )}
+            </ul>
+            <p className="text-[11px] text-rose-800">
+              Clear overdue invoices or contact Dispatch Desk ({firm.ops_phone}) to release hold.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {!bookingBlocked && creditGate.warnings.length > 0 && (
+        <div className="flex items-start gap-2 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs font-semibold text-amber-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <span>{creditGate.warnings.join(' ')}</span>
+        </div>
+      )}
 
       {doneLr && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-xs font-bold text-emerald-900">
@@ -369,12 +409,14 @@ export function ClientBookView({
 
           <button
             type="submit"
-            disabled={busy}
-            className="w-full rounded-xl bg-[#e85d3f] py-3 text-sm font-bold text-white shadow-sm hover:bg-[#d14c30]"
+            disabled={busy || bookingBlocked}
+            className="w-full rounded-xl bg-[#e85d3f] py-3 text-sm font-bold text-white shadow-sm hover:bg-[#d14c30] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busy
               ? 'Submitting Request...'
-              : `Confirm Spot Container Request (${formatINR(estimatedQuote)})`}
+              : bookingBlocked
+                ? 'Booking Blocked — Clear Credit Hold / Overdue'
+                : `Confirm Spot Container Request (${formatINR(estimatedQuote)})`}
           </button>
         </form>
 

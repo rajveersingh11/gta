@@ -2,7 +2,7 @@
 
 import React, { FormEvent, useState } from 'react';
 import Link from 'next/link';
-import { CalendarClock, Pause, Play, Plus, Repeat, XCircle } from 'lucide-react';
+import { AlertTriangle, CalendarClock, Pause, Play, Plus, Repeat, XCircle } from 'lucide-react';
 import {
   Client,
   ClientLocation,
@@ -12,6 +12,7 @@ import {
 } from '@/types/freight';
 import { FLEET_MATRIX, NCR_BENCHMARK_LANES } from '@/lib/constants/rateCard';
 import { formatINR } from '@/lib/utils/compliance';
+import { ClientCreditGateResult } from '@/lib/utils/operations';
 import { useToast } from '@/components/ui/ToastProvider';
 
 export interface ClientRecurringTemplateView {
@@ -43,11 +44,13 @@ export function RecurringBookingsClient({
   locations,
   initialTemplates,
   defaultRunDate,
+  creditGate,
 }: {
   client: Client;
   locations: ClientLocation[];
   initialTemplates: ClientRecurringTemplateView[];
   defaultRunDate: string;
+  creditGate: ClientCreditGateResult;
 }) {
   const { pushToast } = useToast();
   const defaultLoc = locations.find((l) => l.is_default) || null;
@@ -257,6 +260,19 @@ export function RecurringBookingsClient({
           One-off Booking
         </Link>
       </header>
+
+      {!creditGate.allowed && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-2xl border border-rose-300 bg-rose-50 p-4 text-xs font-semibold text-rose-900"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+          <div className="space-y-1">
+            <div className="font-extrabold">Recurring Trip Dispatch Paused by Credit Gate</div>
+            <div>{creditGate.reasons.join(' ')}</div>
+          </div>
+        </div>
+      )}
 
       <form
         onSubmit={handleSubmit}
@@ -564,7 +580,7 @@ export function RecurringBookingsClient({
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
-                      disabled={isBusy || t.status !== 'ACTIVE'}
+                      disabled={isBusy || t.status !== 'ACTIVE' || !creditGate.allowed}
                       onClick={() => handleRunNow(t.id)}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#24211f] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#3a3532] disabled:opacity-40"
                     >

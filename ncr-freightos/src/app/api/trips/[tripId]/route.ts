@@ -8,6 +8,7 @@ import {
   enqueueTripLifecycleNotice,
 } from '@/lib/notifications/delivery';
 import { validateBoltSealFormat } from '@/lib/utils/compliance';
+import { MAX_POD_OTP_ATTEMPTS } from '@/lib/utils/operations';
 import {
   hasPartnerIdentity,
   ownsVehicle,
@@ -20,7 +21,10 @@ import {
   getTripBundle,
   listDrivers,
   listVehicles,
+  markPodOtpVerified,
   recordPaymentEvent,
+  recordPodOtpFailure,
+  resetTripPodOtp,
   saveTripPhoto,
   updateTripKycAndMeta,
 } from '@/lib/data/repository';
@@ -127,6 +131,8 @@ export async function PATCH(
         | 'update_kyc'
         | 'upload_photo'
         | 'driver_checkin'
+        | 'verify_pod_otp'
+        | 'reset_pod_otp'
         | 'record_payment'
         | 'update_eta'
         | 'add_halting'
@@ -134,6 +140,8 @@ export async function PATCH(
         | 'assign_driver';
       checkinType?: 'gate_in' | 'confirm_seal' | 'arrived_drop';
       driverToken?: string;
+      podOtp?: string;
+      detention_free_hours?: number;
       kyc_checklist?: Partial<KycChecklistState>;
       bolt_seal_number?: string;
       eway_bill_no?: string;
@@ -201,7 +209,67 @@ export async function PATCH(
           { status: 400 }
         );
       }
-      const updated = await saveTripPhoto(tripId, body.photoSlot, body.photoUrl);
+
+      let podOtpVerifiedAt: string | undefined;
+      if (
+        body.photoSlot === 'pod' &&
+        !isAdmin &&
+        existing.trip.pod_otp_code &&
+        !existing.trip.pod_otp_verified_at
+      ) {
+        const attempts = Number(existing.trip.pod_otp_attempts || 0);
+        if (attempts >= MAX_POD_OTP_ATTEMPTS) {
+          return NextResponse.json(
+            {
+              error: `Delivery OTP locked after ${MAX_POD_OTP_ATTEMPTS} failed attempts. Ask Dispatch Admin to reset the OTP.`,
+              otpLocked: true,
+            },
+            { status: 429 }
+          );
+        }
+        const suppliedOtp = (body.podOtp || '').trim();
+        if (!/^\d{6}$/.test(suppliedOtp)) {
+          return NextResponse.json(
+            {
+              error: 'Enter the 6-digit consignee delivery OTP to close POD.',
+              otpRequired: true,
+            },
+            { status: 400 }
+          );
+        }
+        if (!safeEqualString(suppliedOtp, existing.trip.pod_otp_code)) {
+          const nextAttempts = await recordPodOtpFailure(tripId);
+          await recordOperationalAudit(req, session, {
+            action: 'POD_OTP_FAILED',
+            entityType: 'trip',
+            entityId: tripId,
+            details: { attempts: nextAttempts },
+          });
+          const remaining = Math.max(0, MAX_POD_OTP_ATTEMPTS - nextAttempts);
+          return NextResponse.json(
+            {
+              error:
+                remaining > 0
+                  ? `Invalid consignee OTP (${remaining} attempt${remaining === 1 ? '' : 's'} remaining).`
+                  : `Invalid consignee OTP. Delivery OTP is now locked — ask Dispatch Admin to reset it.`,
+              remainingAttempts: remaining,
+              otpLocked: remaining === 0,
+            },
+            { status: 400 }
+          );
+        }
+        podOtpVerifiedAt = new Date().toISOString();
+        await recordOperationalAudit(req, session, {
+          action: 'POD_OTP_VERIFIED',
+          entityType: 'trip',
+          entityId: tripId,
+          details: { source: 'upload_photo' },
+        });
+      }
+
+      const updated = await saveTripPhoto(tripId, body.photoSlot, body.photoUrl, {
+        podOtpVerifiedAt,
+      });
       await recordOperationalAudit(req, session, {
         action: 'TRIP_PHOTO_UPLOADED',
         entityType: 'trip',
@@ -216,6 +284,96 @@ export async function PATCH(
         return NextResponse.json({ bundle: toPartnerTripBundle(updated) });
       }
       return NextResponse.json({ bundle: updated });
+    }
+
+    if (body.action === 'verify_pod_otp') {
+      const existing = await getTripBundle(tripId);
+      if (!existing) {
+        return NextResponse.json({ error: 'Trip not found' }, { status: 404 });
+      }
+      if (existing.trip.cancellation_status && existing.trip.cancellation_status !== 'ACTIVE') {
+        return NextResponse.json(
+          { error: 'Cancelled or pending-cancellation trips cannot verify delivery OTP.' },
+          { status: 409 }
+        );
+      }
+      const hasPrivilegedSession =
+        session &&
+        (session.role === 'admin' ||
+          (session.role === 'partner' &&
+            hasPartnerIdentity(session) &&
+            ownsVehicle(session, existing.vehicle)) ||
+          (session.role === 'driver' &&
+            session.driverTripId === tripId &&
+            !body.driverToken));
+      const tokenMatches =
+        Boolean(body.driverToken) &&
+        Boolean(existing.trip.driver_token) &&
+        safeEqualString(body.driverToken!, existing.trip.driver_token!) &&
+        (!session || session.role === 'driver');
+      if (!hasPrivilegedSession && !tokenMatches) {
+        return NextResponse.json(
+          { error: 'Valid driver link token required to verify delivery OTP.' },
+          { status: 401 }
+        );
+      }
+      if (existing.trip.pod_otp_verified_at) {
+        const driverTrip = await getDriverTripView(tripId, body.driverToken);
+        return NextResponse.json({ ok: true, alreadyVerified: true, driverTrip });
+      }
+      if (!existing.trip.pod_otp_code) {
+        return NextResponse.json(
+          { error: 'No delivery OTP is configured for this trip.' },
+          { status: 400 }
+        );
+      }
+      const attempts = Number(existing.trip.pod_otp_attempts || 0);
+      if (attempts >= MAX_POD_OTP_ATTEMPTS) {
+        return NextResponse.json(
+          {
+            error: `Delivery OTP locked after ${MAX_POD_OTP_ATTEMPTS} failed attempts. Ask Dispatch Admin to reset it.`,
+            otpLocked: true,
+          },
+          { status: 429 }
+        );
+      }
+      const suppliedOtp = (body.podOtp || '').trim();
+      if (!/^\d{6}$/.test(suppliedOtp)) {
+        return NextResponse.json(
+          { error: 'Enter the 6-digit consignee delivery OTP.' },
+          { status: 400 }
+        );
+      }
+      if (!safeEqualString(suppliedOtp, existing.trip.pod_otp_code)) {
+        const nextAttempts = await recordPodOtpFailure(tripId);
+        await recordOperationalAudit(req, session, {
+          action: 'POD_OTP_FAILED',
+          entityType: 'trip',
+          entityId: tripId,
+          details: { attempts: nextAttempts },
+        });
+        const remaining = Math.max(0, MAX_POD_OTP_ATTEMPTS - nextAttempts);
+        return NextResponse.json(
+          {
+            error:
+              remaining > 0
+                ? `Invalid consignee OTP (${remaining} attempt${remaining === 1 ? '' : 's'} remaining).`
+                : 'Invalid consignee OTP. Delivery OTP is now locked — ask Dispatch Admin to reset it.',
+            remainingAttempts: remaining,
+            otpLocked: remaining === 0,
+          },
+          { status: 400 }
+        );
+      }
+      await markPodOtpVerified(tripId);
+      await recordOperationalAudit(req, session, {
+        action: 'POD_OTP_VERIFIED',
+        entityType: 'trip',
+        entityId: tripId,
+        details: { source: 'verify_pod_otp' },
+      });
+      const driverTrip = await getDriverTripView(tripId, body.driverToken);
+      return NextResponse.json({ ok: true, driverTrip });
     }
 
     if (body.action === 'driver_checkin') {
@@ -489,6 +647,27 @@ export async function PATCH(
       return NextResponse.json({ bundle: updated });
     }
 
+    if (body.action === 'reset_pod_otp') {
+      const updated = await resetTripPodOtp(tripId);
+      await recordOperationalAudit(req, session, {
+        action: 'POD_OTP_RESET',
+        entityType: 'trip',
+        entityId: tripId,
+        details: { resetByRole: session.role },
+      });
+      return NextResponse.json({ bundle: updated });
+    }
+
+    if (body.detention_free_hours !== undefined) {
+      const freeHours = Number(body.detention_free_hours);
+      if (!Number.isInteger(freeHours) || freeHours < 1 || freeHours > 168) {
+        return NextResponse.json(
+          { error: 'Detention free hours must be a whole number between 1 and 168.' },
+          { status: 400 }
+        );
+      }
+    }
+
     const updated = await updateTripKycAndMeta(tripId, {
       kyc_checklist: body.kyc_checklist,
       bolt_seal_number: body.bolt_seal_number,
@@ -496,6 +675,10 @@ export async function PATCH(
       pod_status: body.pod_status,
       expected_delivery_at: body.expectedDeliveryAt,
       vehicle_id: body.vehicle_id,
+      detention_free_hours:
+        body.detention_free_hours !== undefined
+          ? Number(body.detention_free_hours)
+          : undefined,
     });
     if (body.expectedDeliveryAt) {
       await enqueueEtaUpdate({

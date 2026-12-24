@@ -33,6 +33,10 @@ import {
   formatWhatsAppUrl,
 } from '@/lib/utils/compliance';
 import {
+  computeDetentionStatus,
+  evaluateClientCreditGate,
+} from '@/lib/utils/operations';
+import {
   downloadLorryReceiptPdf,
   downloadRcmInvoicePdf,
 } from '@/components/pdf/pdfDownload';
@@ -106,6 +110,7 @@ export function DispatchClient({
   const [boltSeal, setBoltSeal] = useState('');
   const [clientFreight, setClientFreight] = useState('22000');
   const [truckHire, setTruckHire] = useState('19500');
+  const [adminCreditOverride, setAdminCreditOverride] = useState(false);
 
   // Manual UTR modal state
   const [eventType, setEventType] = useState<PaymentEventType>('CLIENT_ADV_IN');
@@ -242,6 +247,14 @@ export function DispatchClient({
         selectedFleetCount
       )
     : null;
+  const selectedClient = clients.find((c) => c.id === clientId);
+  const clientCreditGate = selectedClient
+    ? evaluateClientCreditGate({
+        client: selectedClient,
+        bundles,
+        newFreight: Number(clientFreight || 0),
+      })
+    : null;
 
   async function refreshBundles() {
     setLedgerLoading(true);
@@ -278,12 +291,14 @@ export function DispatchClient({
           bolt_seal_number: boltSeal || undefined,
           client_freight: Number(clientFreight),
           truck_hire: Number(truckHire),
+          admin_credit_override: adminCreditOverride,
         }),
       });
       const json = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(json.error || 'Failed to book trip');
       await refreshBundles();
       setShowNewTrip(false);
+      setAdminCreditOverride(false);
       pushToast('Trip booked & linked to 80/20 margin ledger.', 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Error creating trip', 'error');
@@ -1052,6 +1067,44 @@ export function DispatchClient({
               <MarginBadge marginPct={drawerBundle.financials.margin_pct} />
             </div>
 
+            {(drawerBundle.trip.reported_at || drawerBundle.trip.pod_otp_code || drawerBundle.trip.pod_otp_verified_at) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {drawerBundle.trip.pod_otp_verified_at ? (
+                  <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800">
+                    e-POD OTP Verified
+                  </span>
+                ) : drawerBundle.trip.pod_otp_code ? (
+                  <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                    e-POD OTP Pending ({drawerBundle.trip.pod_otp_attempts || 0}/5)
+                  </span>
+                ) : null}
+                {drawerBundle.trip.reported_at && (() => {
+                  const det = computeDetentionStatus({
+                    reportedAt: drawerBundle.trip.reported_at,
+                    unloadedAt: drawerBundle.trip.unloaded_at,
+                    freeHours: drawerBundle.trip.detention_free_hours ?? firm.detention_free_hours_default ?? 24,
+                  });
+                  return (
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold ${
+                        det.state === 'DETENTION_ACTIVE'
+                          ? 'bg-rose-100 text-rose-800'
+                          : det.state === 'CLOSED'
+                            ? 'bg-stone-200 text-stone-700'
+                            : 'bg-sky-100 text-sky-800'
+                      }`}
+                    >
+                      {det.state === 'DETENTION_ACTIVE'
+                        ? `Detention: ${det.billableHours}h (${det.billableDays}d)`
+                        : det.state === 'CLOSED'
+                          ? `Gate wait: ${det.elapsedHours}h`
+                          : `Free wait: ${det.remainingFreeHours}h left`}
+                    </span>
+                  );
+                })()}
+              </div>
+            )}
+
             {/* Action Grid */}
             <div className="grid grid-cols-2 gap-2">
               <Link
@@ -1338,6 +1391,31 @@ export function DispatchClient({
                 </div>
               )}
 
+              {clientCreditGate && !clientCreditGate.allowed && (
+                <div className="space-y-2 rounded-xl border border-rose-300 bg-rose-50 p-3 text-rose-900">
+                  <div className="flex items-start gap-2 font-semibold">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+                    <span>{clientCreditGate.reasons.join(' ')}</span>
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] font-bold">
+                    <input
+                      type="checkbox"
+                      checked={adminCreditOverride}
+                      onChange={(e) => setAdminCreditOverride(e.target.checked)}
+                      className="accent-[#e85d3f]"
+                    />
+                    Admin Credit Override (allow booking despite credit hold / overdue / limit)
+                  </label>
+                </div>
+              )}
+
+              {clientCreditGate && clientCreditGate.allowed && clientCreditGate.warnings.length > 0 && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{clientCreditGate.warnings.join(' ')}</span>
+                </div>
+              )}
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block font-semibold">Driver Name</label>
@@ -1476,8 +1554,10 @@ export function DispatchClient({
                 </button>
                 <button
                   type="submit"
-                  disabled={busy}
-                  className="rounded-lg bg-[#e85d3f] px-5 py-2 font-bold text-white hover:bg-[#d14c30]"
+                  disabled={
+                    busy || Boolean(clientCreditGate && !clientCreditGate.allowed && !adminCreditOverride)
+                  }
+                  className="rounded-lg bg-[#e85d3f] px-5 py-2 font-bold text-white hover:bg-[#d14c30] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {busy ? 'Booking...' : 'Create Trip & Generate LR'}
                 </button>

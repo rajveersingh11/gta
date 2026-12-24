@@ -62,7 +62,14 @@ export function toPartnerTripBundle(bundle: TripBundle) {
       charged_weight_kg: bundle.trip.charged_weight_kg,
       bolt_seal_number: assigned ? bundle.trip.bolt_seal_number : null,
       expected_delivery_at: bundle.trip.expected_delivery_at,
+      reported_at: bundle.trip.reported_at,
+      unloaded_at: bundle.trip.unloaded_at,
+      detention_free_hours: bundle.trip.detention_free_hours ?? 24,
       pod_status: bundle.trip.pod_status,
+      pod_otp_required: Boolean(
+        bundle.trip.pod_otp_code && !bundle.trip.pod_otp_verified_at
+      ),
+      pod_otp_verified_at: bundle.trip.pod_otp_verified_at || null,
       kyc_complete: bundle.trip.kyc_complete,
       empty_photo_url: assigned ? bundle.trip.empty_photo_url : null,
       loading_50_photo_url: assigned ? bundle.trip.loading_50_photo_url : null,

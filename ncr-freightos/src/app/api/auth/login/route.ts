@@ -28,14 +28,6 @@ const loginSchema = z.object({
 
 export async function POST(req: Request) {
   try {
-    if (!(await consumeAuthRateLimit(req, 'login-ip', '*', 30, 900))) {
-      await recordAuthEvent(req, 'LOGIN', 'THROTTLED', 'ip-limit');
-      return NextResponse.json(
-        { error: 'Too many login attempts. Try again later.' },
-        { status: 429, headers: { 'Retry-After': '900' } }
-      );
-    }
-
     const raw = await req.json();
     const parsed = loginSchema.safeParse(raw);
     if (!parsed.success) {
@@ -47,16 +39,18 @@ export async function POST(req: Request) {
 
     const { email, password, phone, sandboxOtp, idToken, portalRole } = parsed.data;
     const loginIdentifier = email || phone || 'firebase-token';
-    if (
-      !(await consumeAuthRateLimit(
-        req,
-        'login-identity',
-        loginIdentifier,
-        8,
-        900,
-        false
-      ))
-    ) {
+    const [ipAllowed, identityAllowed] = await Promise.all([
+      consumeAuthRateLimit(req, 'login-ip', '*', 30, 900),
+      consumeAuthRateLimit(req, 'login-identity', loginIdentifier, 8, 900, false),
+    ]);
+    if (!ipAllowed) {
+      await recordAuthEvent(req, 'LOGIN', 'THROTTLED', 'ip-limit');
+      return NextResponse.json(
+        { error: 'Too many login attempts. Try again later.' },
+        { status: 429, headers: { 'Retry-After': '900' } }
+      );
+    }
+    if (!identityAllowed) {
       await recordAuthEvent(req, 'LOGIN', 'THROTTLED', loginIdentifier);
       return NextResponse.json(
         { error: 'Too many login attempts for this account. Try again later.' },
@@ -263,8 +257,10 @@ export async function POST(req: Request) {
       );
     }
 
-    const token = await createSessionToken(session);
-    await recordAuthEvent(req, 'LOGIN', 'SUCCESS', loginIdentifier, session);
+    const [token] = await Promise.all([
+      createSessionToken(session),
+      recordAuthEvent(req, 'LOGIN', 'SUCCESS', loginIdentifier, session),
+    ]);
     const res = NextResponse.json({ session });
     setSessionCookie(res, token);
     return res;

@@ -7,8 +7,11 @@ import {
   ArrowRight,
   Camera,
   CheckCircle2,
+  Clock,
   ExternalLink,
+  KeyRound,
   Lock,
+  RefreshCw,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -16,7 +19,12 @@ import {
 } from 'lucide-react';
 import { FirmSettings, HaltingClaim, KycChecklistState, TripBundle } from '@/types/freight';
 import { GateChecklist } from '@/components/kyc/GateChecklist';
+import { FLEET_MATRIX } from '@/lib/constants/rateCard';
 import { formatINR } from '@/lib/utils/compliance';
+import {
+  computeDetentionStatus,
+  MAX_POD_OTP_ATTEMPTS,
+} from '@/lib/utils/operations';
 import { downloadLorryReceiptPdf } from '@/components/pdf/pdfDownload';
 import { useToast } from '@/components/ui/ToastProvider';
 import { PhotoLightbox } from '@/components/ui/PhotoLightbox';
@@ -37,12 +45,29 @@ export function KycDetailClient({
   const [creditOverride, setCreditOverride] = useState(false);
   const [haltClient, setHaltClient] = useState('1200');
   const [haltTruck, setHaltTruck] = useState('1000');
+  const [freeHoursInput, setFreeHoursInput] = useState(
+    String(initialBundle.trip.detention_free_hours ?? initialFirmFreeHours(firm))
+  );
   const [lightbox, setLightbox] = useState<{ src: string; label: string } | null>(
     null
   );
   const [busy, setBusy] = useState(false);
 
   const { trip, client, vehicle, financials, payment_events } = bundle;
+  const spec = FLEET_MATRIX.find((f) => f.type === vehicle?.vehicle_type);
+  const clientHaltingRate = spec?.haltingPerDay ?? 1200;
+  const truckHaltingRate = vehicle?.vehicle_type.startsWith('32ft') ? 1300 : 1000;
+  const detention = computeDetentionStatus({
+    reportedAt: trip.reported_at,
+    unloadedAt: trip.unloaded_at,
+    freeHours: trip.detention_free_hours ?? firm.detention_free_hours_default ?? 24,
+    clientDailyRate: clientHaltingRate,
+    truckDailyRate: truckHaltingRate,
+  });
+  const otpAttempts = Number(trip.pod_otp_attempts || 0);
+  const otpLocked = Boolean(
+    trip.pod_otp_code && !trip.pod_otp_verified_at && otpAttempts >= MAX_POD_OTP_ATTEMPTS
+  );
   const requiredAdvance = Math.round(Number(financials.truck_hire) * 0.8);
   const clientAdvReady = Number(financials.client_adv_recd) >= requiredAdvance;
   const alreadyPaid = Number(financials.truck_adv_paid) > 0;
@@ -202,6 +227,52 @@ export function KycDetailClient({
         setBundle(json.bundle);
         pushToast('Halting / detention charges added to ledger.', 'success');
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResetPodOtp() {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/trips/${trip.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reset_pod_otp' }),
+      });
+      const json = (await res.json()) as { bundle?: TripBundle; error?: string };
+      if (!res.ok || !json.bundle) {
+        pushToast(json.error || 'Failed to reset delivery OTP', 'error');
+        return;
+      }
+      setBundle(json.bundle);
+      pushToast('Fresh 6-digit consignee delivery OTP generated.', 'success');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveFreeHours() {
+    const parsed = Number(freeHoursInput);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 168) {
+      pushToast('Free hours must be a whole number between 1 and 168.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/trips/${trip.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'update_kyc', detention_free_hours: parsed }),
+      });
+      const json = (await res.json()) as { bundle?: TripBundle; error?: string };
+      if (!res.ok || !json.bundle) {
+        pushToast(json.error || 'Failed to update free hours', 'error');
+        return;
+      }
+      setBundle(json.bundle);
+      setFreeHoursInput(String(json.bundle.trip.detention_free_hours ?? parsed));
+      pushToast(`Detention free time updated to ${parsed}h.`, 'success');
     } finally {
       setBusy(false);
     }
@@ -397,6 +468,49 @@ export function KycDetailClient({
         </div>
 
         <div className="space-y-6">
+          {/* Consignee Delivery e-POD OTP Guardrail */}
+          <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#24211f]">
+                <KeyRound className="h-4 w-4 text-[#e85d3f]" />
+                Consignee e-POD OTP
+              </h3>
+              <span
+                className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+                  trip.pod_otp_verified_at
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : otpLocked
+                      ? 'bg-rose-100 text-rose-800'
+                      : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {trip.pod_otp_verified_at
+                  ? 'VERIFIED'
+                  : otpLocked
+                    ? `LOCKED ${otpAttempts}/${MAX_POD_OTP_ATTEMPTS}`
+                    : `PENDING ${otpAttempts}/${MAX_POD_OTP_ATTEMPTS}`}
+              </span>
+            </div>
+            <div className="mt-3 flex items-center justify-between rounded-xl bg-[#24211f] px-3.5 py-2.5 text-white">
+              <span className="text-[11px] text-stone-300">Active 6-Digit OTP</span>
+              <span className="font-mono text-base font-extrabold tracking-widest text-[#f4d06f]">
+                {trip.pod_otp_code || 'NOT SET'}
+              </span>
+            </div>
+            <p className="mt-2 text-[11px] text-stone-500">
+              Visible only to Admin and Consignor Client — never exposed to Driver, Partner, or public tracking.
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleResetPodOtp}
+              className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-stone-50 py-2 font-bold text-[#24211f] hover:bg-stone-100 disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {trip.pod_otp_code ? 'Reset / Regenerate OTP' : 'Generate Delivery OTP'}
+            </button>
+          </div>
+
           {/* Geotagged Photo Vault */}
           <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
             <h3 className="text-sm font-bold text-[#24211f]">
@@ -567,11 +681,84 @@ export function KycDetailClient({
             onSubmit={handleAddHalting}
             className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm"
           >
-            <h3 className="text-sm font-bold text-[#24211f]">
-              Add Halting / Detention Charges
-            </h3>
-            <p className="mt-1 text-[11px] text-stone-500">
-              Standard: ₹1,200/day (14/17/20ft) | ₹1,500/day (32ft) beyond 24h free time.
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-[#24211f]">
+                Detention Clock &amp; Halting Ledger
+              </h3>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+                  detention.state === 'DETENTION_ACTIVE'
+                    ? 'bg-rose-100 text-rose-800'
+                    : detention.state === 'CLOSED'
+                      ? 'bg-stone-200 text-stone-700'
+                      : detention.state === 'FREE_TIME'
+                        ? 'bg-sky-100 text-sky-800'
+                        : 'bg-stone-100 text-stone-500'
+                }`}
+              >
+                <Clock className="h-3 w-3" /> {detention.state.replace('_', ' ')}
+              </span>
+            </div>
+
+            <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl bg-stone-50 p-3 font-mono text-[11px]">
+              <div>
+                <span className="text-stone-500">Elapsed:</span>{' '}
+                <strong>{detention.elapsedHours}h</strong>
+              </div>
+              <div>
+                <span className="text-stone-500">Free Time:</span>{' '}
+                <strong>{detention.freeHours}h</strong>
+              </div>
+              <div>
+                <span className="text-stone-500">Billable:</span>{' '}
+                <strong className={detention.billableHours > 0 ? 'text-rose-700' : ''}>
+                  {detention.billableHours}h ({detention.billableDays}d)
+                </strong>
+              </div>
+              <div>
+                <span className="text-stone-500">Est. Split:</span>{' '}
+                <strong>
+                  {formatINR(detention.estimatedClientAmount)} / {formatINR(detention.estimatedTruckAmount)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="mt-2.5 flex items-center gap-2 text-xs">
+              <label className="text-[11px] font-semibold text-stone-600">
+                Free Hours (1–168)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={168}
+                value={freeHoursInput}
+                onChange={(e) => setFreeHoursInput(e.target.value)}
+                className="w-20 rounded-lg border border-stone-300 px-2 py-1 font-mono"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleSaveFreeHours}
+                className="rounded-lg border border-stone-300 px-2.5 py-1 text-[11px] font-bold hover:bg-stone-100"
+              >
+                Save
+              </button>
+              {detention.billableDays > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHaltClient(String(detention.estimatedClientAmount));
+                    setHaltTruck(String(detention.estimatedTruckAmount));
+                  }}
+                  className="ml-auto rounded-lg bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-900 hover:bg-amber-200"
+                >
+                  Prefill Est.
+                </button>
+              )}
+            </div>
+
+            <p className="mt-2 text-[11px] text-stone-500">
+              Standard: ₹1,200/day (14/17/20ft) | ₹1,500/day (32ft) beyond {detention.freeHours}h free time.
             </p>
             <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
               <div>
@@ -636,4 +823,8 @@ export function KycDetailClient({
       />
     </div>
   );
+}
+
+function initialFirmFreeHours(firm: FirmSettings): number {
+  return firm.detention_free_hours_default ?? 24;
 }

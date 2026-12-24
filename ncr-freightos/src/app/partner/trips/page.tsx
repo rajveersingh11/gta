@@ -22,7 +22,16 @@ export default async function PartnerTripsPage() {
       ? listDrivers({ fleetId: session.fleetId, ownerPan: session.ownerPan })
       : Promise.resolve([]),
   ]);
-  const myTrips = bundles.filter((b) => Boolean(b.trip.vehicle_id));
+  const myTrips = bundles
+    .filter((b) => Boolean(b.trip.vehicle_id))
+    .map((b) => ({
+      ...b,
+      trip: {
+        ...b.trip,
+        pod_otp_code: undefined,
+        pod_otp_attempts: undefined,
+      },
+    }));
 
   return (
     <PartnerTripsClient

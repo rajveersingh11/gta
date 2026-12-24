@@ -45,6 +45,16 @@ export async function PATCH(req: Request) {
     ) {
       return NextResponse.json({ error: 'Invalid GRAP stage value' }, { status: 400 });
     }
+    if (patch.detention_free_hours_default !== undefined) {
+      const freeHours = Number(patch.detention_free_hours_default);
+      if (!Number.isInteger(freeHours) || freeHours < 1 || freeHours > 168) {
+        return NextResponse.json(
+          { error: 'Default free waiting hours must be a whole number between 1 and 168.' },
+          { status: 400 }
+        );
+      }
+      patch.detention_free_hours_default = freeHours;
+    }
     const updated = await updateFirmSettings(patch);
     await recordOperationalAudit(req, session, {
       action: 'FIRM_SETTINGS_UPDATED',

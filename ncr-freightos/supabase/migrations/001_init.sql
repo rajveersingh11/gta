@@ -3,7 +3,8 @@
 -- Asset-Light GTA (5% GST RCM SAC 996511 | 0% TDS Sec 393(4) | 80/20 Cashflow)
 -- ============================================================================
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 
 -- 0. FIRM SETTINGS (Editable GTA Entity, Statutory & Bank Details)
 CREATE TABLE IF NOT EXISTS firm_settings (
@@ -81,7 +82,7 @@ CREATE TABLE IF NOT EXISTS trips (
   driver_name TEXT NOT NULL,
   driver_phone VARCHAR(15) NOT NULL,
   driver_dl_no VARCHAR(30),
-  driver_token TEXT NOT NULL DEFAULT encode(gen_random_bytes(16), 'hex'),
+  driver_token TEXT NOT NULL DEFAULT encode(extensions.gen_random_bytes(16), 'hex'),
   origin_hub TEXT NOT NULL,
   destination_hub TEXT NOT NULL,
   consignee_name TEXT,

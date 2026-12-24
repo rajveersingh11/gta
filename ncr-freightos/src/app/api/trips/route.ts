@@ -10,10 +10,12 @@ import { recordOperationalAudit } from '@/lib/audit/operations';
 import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import {
   createTripWithFinancials,
+  getClientById,
   getClientLocation,
   getDriverTripView,
   listTripBundles,
 } from '@/lib/data/repository';
+import { evaluateClientCreditGate } from '@/lib/utils/operations';
 
 const createTripSchema = z.object({
   client_id: z.string().min(1),
@@ -36,6 +38,8 @@ const createTripSchema = z.object({
   party_invoice_value: z.number().min(0).optional(),
   eway_bill_no: z.string().optional(),
   bolt_seal_number: z.string().optional(),
+  detention_free_hours: z.number().int().min(1).max(168).optional(),
+  admin_credit_override: z.boolean().optional(),
   client_freight: z.number().min(0),
   truck_hire: z.number().min(0),
 });
@@ -140,8 +144,60 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Pickup location does not belong to this client.' }, { status: 400 });
     }
 
+    const client = await getClientById(data.client_id);
+    if (!client) {
+      return NextResponse.json({ error: 'Client not found.' }, { status: 404 });
+    }
+    const clientBundles = await listTripBundles({ clientId: client.id });
+    const creditGate = evaluateClientCreditGate({
+      client,
+      bundles: clientBundles,
+      newFreight: data.client_freight,
+    });
+    let creditOverrideUsed = false;
+    if (!creditGate.allowed) {
+      if (session.role === 'client') {
+        return NextResponse.json(
+          { error: creditGate.reasons.join(' '), creditGate },
+          { status: 402 }
+        );
+      }
+      if (!data.admin_credit_override) {
+        return NextResponse.json(
+          {
+            error: `Client credit gate triggered: ${creditGate.reasons.join(' ')} Check "Admin Credit Override" to proceed.`,
+            creditGate,
+            requiresOverride: true,
+          },
+          { status: 409 }
+        );
+      }
+      creditOverrideUsed = true;
+    }
+
     const bundle = await createTripWithFinancials({
-      ...data,
+      client_id: data.client_id,
+      shipper_location_id: data.shipper_location_id,
+      vehicle_id: data.vehicle_id,
+      driver_name: data.driver_name,
+      driver_phone: data.driver_phone,
+      driver_dl_no: data.driver_dl_no,
+      origin_hub: data.origin_hub,
+      destination_hub: data.destination_hub,
+      consignee_name: data.consignee_name,
+      consignee_address: data.consignee_address,
+      consignee_gstin: data.consignee_gstin,
+      no_of_pkgs: data.no_of_pkgs,
+      goods_description: data.goods_description,
+      actual_weight_kg: data.actual_weight_kg,
+      charged_weight_kg: data.charged_weight_kg,
+      party_invoice_no: data.party_invoice_no,
+      party_invoice_date: data.party_invoice_date,
+      party_invoice_value: data.party_invoice_value,
+      eway_bill_no: data.eway_bill_no,
+      bolt_seal_number: data.bolt_seal_number,
+      detention_free_hours: session.role === 'admin' ? data.detention_free_hours : undefined,
+      client_freight: data.client_freight,
       truck_hire: session.role === 'client' ? Math.round(data.client_freight * 0.9) : data.truck_hire,
     });
     await recordOperationalAudit(req, session, {
@@ -151,6 +207,7 @@ export async function POST(req: Request) {
       details: {
         lrNumber: bundle.trip.lr_number,
         createdByRole: session.role,
+        creditOverride: creditOverrideUsed,
       },
     });
     return NextResponse.json({ bundle }, { status: 201 });

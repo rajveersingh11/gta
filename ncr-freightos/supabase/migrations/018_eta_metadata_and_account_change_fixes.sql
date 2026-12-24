@@ -108,7 +108,7 @@ BEGIN
   audit_request_id := COALESCE(NULLIF(LEFT(trim(COALESCE(p_correlation_id, '')), 128), ''), gen_random_uuid()::TEXT);
   audit_tenant_hash := COALESCE(
     NULLIF(trim(COALESCE(p_tenant_id_hash, '')), ''),
-    encode(digest(change_request.client_id::TEXT, 'sha256'), 'hex')
+    encode(extensions.digest(change_request.client_id::TEXT, 'sha256'), 'hex')
   );
 
   INSERT INTO operational_audit_events (

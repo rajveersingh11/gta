@@ -146,7 +146,7 @@ BEGIN
   ) VALUES (
     p_reviewer_id,
     'admin',
-    encode(digest(change_request.client_id::TEXT, 'sha256'), 'hex'),
+    encode(extensions.digest(change_request.client_id::TEXT, 'sha256'), 'hex'),
     CASE
       WHEN change_request.request_type = 'ACCOUNT_UPDATE' AND p_approved THEN 'CLIENT_ACCOUNT_CHANGE_APPROVED'
       WHEN change_request.request_type = 'ACCOUNT_UPDATE' THEN 'CLIENT_ACCOUNT_CHANGE_REJECTED'

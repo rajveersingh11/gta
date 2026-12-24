@@ -5,12 +5,16 @@ import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getServerSession } from '@/lib/auth/session';
 import { NCR_BENCHMARK_LANES } from '@/lib/constants/rateCard';
 import {
+  getClientById,
   getClientLocation,
+  getRecurringBookingTemplate,
   createRecurringBookingTemplate,
   listRecurringBookingTemplates,
+  listTripBundles,
   runRecurringBookingTemplate,
   updateRecurringBookingTemplate,
 } from '@/lib/data/repository';
+import { evaluateClientCreditGate } from '@/lib/utils/operations';
 import { RecurringBookingTemplate, VehicleType } from '@/types/freight';
 
 const VEHICLE_TYPES = [
@@ -165,6 +169,53 @@ export async function POST(req: Request) {
           { error: parsedRun.error.issues[0]?.message || 'Invalid run request.' },
           { status: 400 }
         );
+      }
+      const [existingTemplate, client, clientBundles] = await Promise.all([
+        getRecurringBookingTemplate(parsedRun.data.templateId, session.clientId),
+        getClientById(session.clientId),
+        listTripBundles({ clientId: session.clientId }),
+      ]);
+      if (!existingTemplate) {
+        return NextResponse.json(
+          { error: 'Recurring booking template not found.' },
+          { status: 404 }
+        );
+      }
+      if (existingTemplate.status !== 'ACTIVE') {
+        return NextResponse.json(
+          {
+            error: `Only ACTIVE templates can create trips (current: ${existingTemplate.status}).`,
+          },
+          { status: 409 }
+        );
+      }
+      const targetDate = parsedRun.data.runDate || new Date().toISOString().slice(0, 10);
+      if (
+        clientBundles.some(
+          (b) =>
+            b.trip.recurring_template_id === existingTemplate.id &&
+            b.trip.trip_date === targetDate
+        )
+      ) {
+        return NextResponse.json(
+          {
+            error: `A trip for this recurring template already exists on ${targetDate}.`,
+          },
+          { status: 409 }
+        );
+      }
+      if (client) {
+        const creditGate = evaluateClientCreditGate({
+          client,
+          bundles: clientBundles,
+          newFreight: Number(existingTemplate.client_freight || 0),
+        });
+        if (!creditGate.allowed) {
+          return NextResponse.json(
+            { error: creditGate.reasons.join(' '), creditGate },
+            { status: 402 }
+          );
+        }
       }
       const { template, bundle } = await runRecurringBookingTemplate(
         parsedRun.data.templateId,

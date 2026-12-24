@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { cache } from 'react';
 import {
   Client,
   ClientAccountChangeFields,
@@ -44,6 +45,11 @@ import {
   SandboxDatabase,
 } from '@/lib/data/sandboxSeed';
 import { TEN_POINT_KYC_STEPS } from '@/lib/constants/rateCard';
+import { MAX_POD_OTP_ATTEMPTS } from '@/lib/utils/operations';
+
+function generatePodOtpCode(): string {
+  return String(crypto.randomInt(100000, 1000000));
+}
 
 const SANDBOX_FILE = path.join(process.cwd(), '.data', 'sandbox-db.json');
 
@@ -90,6 +96,9 @@ function readSandboxDb(): SandboxDatabase {
         backfillSandboxFleets(parsed);
         writeSandboxDb(parsed);
       }
+      if (!parsed.firm_settings.detention_free_hours_default) {
+        parsed.firm_settings.detention_free_hours_default = 24;
+      }
       return parsed;
     }
     const seed = createInitialSandboxDb();
@@ -132,14 +141,14 @@ async function signFirmDocs(firm: FirmSettings): Promise<FirmSettings> {
   };
 }
 
-export async function getFirmSettings(): Promise<FirmSettings> {
+export const getFirmSettings = cache(async (): Promise<FirmSettings> => {
   if (!isSupabaseAdminConfigured()) {
     return signFirmDocs(readSandboxDb().firm_settings);
   }
   const sb = createSupabaseAdminClient();
   const { data } = await sb.from('firm_settings').select('*').eq('id', 1).single();
   return signFirmDocs((data as FirmSettings) || createInitialSandboxDb().firm_settings);
-}
+});
 
 export async function updateFirmSettings(patch: Partial<FirmSettings>): Promise<FirmSettings> {
   const sanitizedPatch: Partial<FirmSettings> = { ...patch };
@@ -885,10 +894,16 @@ export async function getClientLocation(
 export async function createClientRecord(
   input: Omit<Client, 'id' | 'created_at'>
 ): Promise<Client> {
+  const normalized: Omit<Client, 'id' | 'created_at'> = {
+    ...input,
+    credit_limit_inr:
+      input.credit_limit_inr === undefined ? null : input.credit_limit_inr,
+    credit_hold: Boolean(input.credit_hold),
+  };
   if (!isSupabaseAdminConfigured()) {
     const db = readSandboxDb();
     const record: Client = {
-      ...input,
+      ...normalized,
       id: crypto.randomUUID(),
       created_at: new Date().toISOString(),
     };
@@ -897,8 +912,51 @@ export async function createClientRecord(
     return record;
   }
   const sb = createSupabaseAdminClient();
-  const { data, error } = await sb.from('clients').insert(input).select('*').single();
+  const { data, error } = await sb.from('clients').insert(normalized).select('*').single();
   if (error) throw new Error(error.message);
+  return data as Client;
+}
+
+export async function updateClientCreditControls(
+  clientId: string,
+  patch: {
+    credit_limit_inr?: number | null;
+    credit_hold?: boolean;
+  }
+): Promise<Client> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.clients.findIndex((c) => c.id === clientId);
+    if (idx === -1) throw new Error('Client not found');
+    const updated: Client = {
+      ...db.clients[idx],
+      ...(patch.credit_limit_inr !== undefined
+        ? { credit_limit_inr: patch.credit_limit_inr }
+        : {}),
+      ...(patch.credit_hold !== undefined
+        ? { credit_hold: Boolean(patch.credit_hold) }
+        : {}),
+    };
+    db.clients[idx] = updated;
+    writeSandboxDb(db);
+    return updated;
+  }
+  const sb = createSupabaseAdminClient();
+  const updates: Record<string, unknown> = {};
+  if (patch.credit_limit_inr !== undefined) {
+    updates.credit_limit_inr = patch.credit_limit_inr;
+  }
+  if (patch.credit_hold !== undefined) {
+    updates.credit_hold = Boolean(patch.credit_hold);
+  }
+  const { data, error } = await sb
+    .from('clients')
+    .update(updates)
+    .eq('id', clientId)
+    .select('*')
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) throw new Error('Client not found');
   return data as Client;
 }
 
@@ -1213,6 +1271,9 @@ export async function getDriverTripView(
     (s) => trip.kyc_checklist?.[s.key]?.passed === true
   ).length;
 
+  const otpAttempts = Number(trip.pod_otp_attempts || 0);
+  const otpRequired = Boolean(trip.pod_otp_code && !trip.pod_otp_verified_at);
+
   return {
     id: trip.id,
     lr_number: trip.lr_number,
@@ -1251,6 +1312,11 @@ export async function getDriverTripView(
     loading_100_photo_url: trip.loading_100_photo_url,
     seal_photo_url: trip.seal_photo_url,
     pod_photo_url: trip.pod_photo_url,
+    pod_otp_required: otpRequired,
+    pod_otp_verified_at: trip.pod_otp_verified_at || null,
+    pod_otp_attempts: otpAttempts,
+    pod_otp_locked: otpRequired && otpAttempts >= MAX_POD_OTP_ATTEMPTS,
+    detention_free_hours: Number(trip.detention_free_hours || firm.detention_free_hours_default || 24),
   };
 }
 
@@ -1277,6 +1343,7 @@ export interface CreateTripInput {
   party_invoice_value?: number;
   eway_bill_no?: string;
   bolt_seal_number?: string;
+  detention_free_hours?: number;
   client_freight: number;
   truck_hire: number;
 }
@@ -1288,6 +1355,15 @@ export async function createTripWithFinancials(input: CreateTripInput): Promise<
   const today = input.trip_date && /^\d{4}-\d{2}-\d{2}$/.test(input.trip_date)
     ? input.trip_date
     : now.slice(0, 10);
+  const firm = await getFirmSettings();
+  const podOtpCode = generatePodOtpCode();
+  const detentionFreeHours = Math.max(
+    1,
+    Math.min(
+      168,
+      Math.round(Number(input.detention_free_hours ?? firm.detention_free_hours_default ?? 24))
+    )
+  );
 
   if (!isSupabaseAdminConfigured()) {
     const db = readSandboxDb();
@@ -1338,6 +1414,10 @@ export async function createTripWithFinancials(input: CreateTripInput): Promise<
       kyc_checklist: buildKycState(0),
       kyc_complete: false,
       pod_status: 'Booked',
+      pod_otp_code: podOtpCode,
+      pod_otp_verified_at: null,
+      pod_otp_attempts: 0,
+      detention_free_hours: detentionFreeHours,
       created_at: now,
     };
 
@@ -1411,6 +1491,10 @@ export async function createTripWithFinancials(input: CreateTripInput): Promise<
       kyc_checklist: buildKycState(0),
       kyc_complete: false,
       pod_status: 'Booked',
+      pod_otp_code: podOtpCode,
+      pod_otp_verified_at: null,
+      pod_otp_attempts: 0,
+      detention_free_hours: detentionFreeHours,
     })
     .select('*')
     .single();
@@ -1456,6 +1540,7 @@ export async function updateTripKycAndMeta(
     eta_updated_at?: string;
     departed_at?: string;
     unloaded_at?: string;
+    detention_free_hours?: number;
   }
 ): Promise<TripBundle> {
   const existing = await getTripBundle(tripId);
@@ -1511,6 +1596,10 @@ export async function updateTripKycAndMeta(
       eta_updated_at: nextEtaUpdatedAt,
       departed_at: nextDepartedAt,
       unloaded_at: patch.unloaded_at ?? db.trips[idx].unloaded_at,
+      detention_free_hours:
+        patch.detention_free_hours !== undefined
+          ? Math.max(1, Math.min(168, Math.round(Number(patch.detention_free_hours))))
+          : db.trips[idx].detention_free_hours ?? 24,
       pod_status: nextStatus,
     };
     writeSandboxDb(db);
@@ -1536,6 +1625,10 @@ export async function updateTripKycAndMeta(
       eta_updated_at: nextEtaUpdatedAt,
       departed_at: nextDepartedAt,
       unloaded_at: patch.unloaded_at ?? existing.trip.unloaded_at,
+      detention_free_hours:
+        patch.detention_free_hours !== undefined
+          ? Math.max(1, Math.min(168, Math.round(Number(patch.detention_free_hours))))
+          : existing.trip.detention_free_hours ?? 24,
       pod_status: nextStatus,
     })
     .eq('id', tripId);
@@ -1546,7 +1639,8 @@ export async function updateTripKycAndMeta(
 export async function saveTripPhoto(
   tripId: string,
   slot: 'empty' | 'loading_50' | 'loading_100' | 'seal' | 'pod',
-  photoUrl: string
+  photoUrl: string,
+  options?: { podOtpVerifiedAt?: string }
 ): Promise<TripBundle> {
   const columnMap = {
     empty: 'empty_photo_url',
@@ -1566,6 +1660,9 @@ export async function saveTripPhoto(
       [col]: photoUrl,
       pod_status: slot === 'pod' ? 'Digital POD' : db.trips[idx].pod_status,
       unloaded_at: slot === 'pod' ? new Date().toISOString() : db.trips[idx].unloaded_at,
+      ...(slot === 'pod' && options?.podOtpVerifiedAt
+        ? { pod_otp_verified_at: options.podOtpVerifiedAt }
+        : {}),
     };
     writeSandboxDb(db);
     return (await getTripBundle(tripId))!;
@@ -1576,8 +1673,82 @@ export async function saveTripPhoto(
   if (slot === 'pod') {
     updatePayload.pod_status = 'Digital POD';
     updatePayload.unloaded_at = new Date().toISOString();
+    if (options?.podOtpVerifiedAt) {
+      updatePayload.pod_otp_verified_at = options.podOtpVerifiedAt;
+    }
   }
   const { error } = await sb.from('trips').update(updatePayload).eq('id', tripId);
+  if (error) throw new Error(error.message);
+  return (await getTripBundle(tripId))!;
+}
+
+export async function recordPodOtpFailure(tripId: string): Promise<number> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.trips.findIndex((t) => t.id === tripId);
+    if (idx === -1) throw new Error('Trip not found');
+    const nextAttempts = Number(db.trips[idx].pod_otp_attempts || 0) + 1;
+    db.trips[idx] = { ...db.trips[idx], pod_otp_attempts: nextAttempts };
+    writeSandboxDb(db);
+    return nextAttempts;
+  }
+  const sb = createSupabaseAdminClient();
+  const { data: current, error: fetchErr } = await sb
+    .from('trips')
+    .select('pod_otp_attempts')
+    .eq('id', tripId)
+    .single();
+  if (fetchErr || !current) throw new Error(fetchErr?.message || 'Trip not found');
+  const nextAttempts = Number((current as { pod_otp_attempts?: number }).pod_otp_attempts || 0) + 1;
+  const { error } = await sb
+    .from('trips')
+    .update({ pod_otp_attempts: nextAttempts })
+    .eq('id', tripId);
+  if (error) throw new Error(error.message);
+  return nextAttempts;
+}
+
+export async function markPodOtpVerified(tripId: string): Promise<TripBundle> {
+  const verifiedAt = new Date().toISOString();
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.trips.findIndex((t) => t.id === tripId);
+    if (idx === -1) throw new Error('Trip not found');
+    db.trips[idx] = { ...db.trips[idx], pod_otp_verified_at: verifiedAt };
+    writeSandboxDb(db);
+    return (await getTripBundle(tripId))!;
+  }
+  const { error } = await createSupabaseAdminClient()
+    .from('trips')
+    .update({ pod_otp_verified_at: verifiedAt })
+    .eq('id', tripId);
+  if (error) throw new Error(error.message);
+  return (await getTripBundle(tripId))!;
+}
+
+export async function resetTripPodOtp(tripId: string): Promise<TripBundle> {
+  const nextOtp = generatePodOtpCode();
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const idx = db.trips.findIndex((t) => t.id === tripId);
+    if (idx === -1) throw new Error('Trip not found');
+    db.trips[idx] = {
+      ...db.trips[idx],
+      pod_otp_code: nextOtp,
+      pod_otp_verified_at: null,
+      pod_otp_attempts: 0,
+    };
+    writeSandboxDb(db);
+    return (await getTripBundle(tripId))!;
+  }
+  const { error } = await createSupabaseAdminClient()
+    .from('trips')
+    .update({
+      pod_otp_code: nextOtp,
+      pod_otp_verified_at: null,
+      pod_otp_attempts: 0,
+    })
+    .eq('id', tripId);
   if (error) throw new Error(error.message);
   return (await getTripBundle(tripId))!;
 }

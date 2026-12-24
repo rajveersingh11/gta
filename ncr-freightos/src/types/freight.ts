@@ -58,6 +58,7 @@ export interface FirmSettings {
   doc_cancelled_cheque_url?: string | null;
   doc_udyam_cert_url?: string | null;
   grap_stage?: GrapStage;
+  detention_free_hours_default?: number;
   updated_at?: string;
 }
 
@@ -75,6 +76,8 @@ export interface Client {
   virtual_account_no?: string | null;
   payment_terms: string;
   credit_days: number;
+  credit_limit_inr?: number | null;
+  credit_hold?: boolean;
   is_rcm_applicable: boolean;
   created_at: string;
 }
@@ -263,6 +266,10 @@ export interface Trip {
   loading_100_photo_url?: string | null;
   seal_photo_url?: string | null;
   pod_photo_url?: string | null;
+  pod_otp_code?: string | null;
+  pod_otp_verified_at?: string | null;
+  pod_otp_attempts?: number;
+  detention_free_hours?: number;
   reported_at?: string | null;
   expected_delivery_at?: string | null;
   eta_source?: 'MANUAL' | 'GPS_ESTIMATE' | null;
@@ -366,6 +373,11 @@ export interface DriverTripView {
   loading_100_photo_url?: string | null;
   seal_photo_url?: string | null;
   pod_photo_url?: string | null;
+  pod_otp_required?: boolean;
+  pod_otp_verified_at?: string | null;
+  pod_otp_attempts?: number;
+  pod_otp_locked?: boolean;
+  detention_free_hours?: number;
 }
 
 export interface SessionContext {

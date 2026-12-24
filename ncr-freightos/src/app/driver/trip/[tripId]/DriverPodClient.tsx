@@ -25,6 +25,10 @@ import {
 import { DriverTripView } from '@/types/freight';
 import { compressDriverPhoto } from '@/lib/utils/compressImage';
 import { formatWhatsAppUrl } from '@/lib/utils/compliance';
+import {
+  computeDetentionStatus,
+  MAX_POD_OTP_ATTEMPTS,
+} from '@/lib/utils/operations';
 import { useToast } from '@/components/ui/ToastProvider';
 import { PhotoLightbox } from '@/components/ui/PhotoLightbox';
 import { FlowVideoPlayer } from '@/components/ui/FlowVideoPlayer';
@@ -124,6 +128,7 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
   const [uploadingSlot, setUploadingSlot] = useState<PhotoSlot | null>(null);
   const [checkinBusy, setCheckinBusy] = useState<string | null>(null);
   const [sealInput, setSealInput] = useState(initialTrip.bolt_seal_number || '');
+  const [podOtpInput, setPodOtpInput] = useState('');
   const [compressedSizes, setCompressedSizes] = useState<Record<string, number>>({});
   const [lightbox, setLightbox] = useState<{ src: string; label: string } | null>(null);
   const [sharingLocation, setSharingLocation] = useState(false);
@@ -437,6 +442,34 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
 
   async function handleFileSelect(slot: PhotoSlot, file: File | undefined) {
     if (!file) return;
+    const isPodOtpNeeded = slot === 'pod' && Boolean(trip.pod_otp_required && !trip.pod_otp_verified_at);
+    if (isPodOtpNeeded && trip.pod_otp_locked) {
+      pushToast(
+        lang === 'hi'
+          ? 'OTP lock ho gaya hai. Dispatch Admin ko call karein.'
+          : 'Delivery OTP is locked. Call Dispatch Admin to reset.',
+        'error'
+      );
+      return;
+    }
+    if (isPodOtpNeeded && !/^\d{6}$/.test(podOtpInput.trim())) {
+      pushToast(
+        lang === 'hi'
+          ? 'POD upload se pehle 6-digit receiver OTP daalein.'
+          : 'Enter the 6-digit consignee delivery OTP before uploading POD.',
+        'error'
+      );
+      return;
+    }
+    if (isPodOtpNeeded && typeof navigator !== 'undefined' && !navigator.onLine) {
+      pushToast(
+        lang === 'hi'
+          ? 'OTP verify karne ke liye internet zaroori hai.'
+          : 'Connect to the internet to verify the consignee OTP and close POD.',
+        'error'
+      );
+      return;
+    }
     setUploadingSlot(slot);
     let compressed: File | null = null;
     const driverToken = getDriverTokenFromUrl();
@@ -444,7 +477,7 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
       compressed = await compressDriverPhoto(file);
       const sizeKb = Math.round(compressed.size / 1024);
 
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine && !isPodOtpNeeded) {
         await enqueueDriverAction({
           tripId: trip.id,
           actionType: 'upload_photo',
@@ -485,13 +518,31 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
           photoSlot: slot,
           photoUrl: uploadJson.storageRef,
           driverToken,
+          ...(isPodOtpNeeded ? { podOtp: podOtpInput.trim() } : {}),
         }),
       });
-      const json = (await res.json()) as { driverTrip?: DriverTripView; error?: string };
+      const json = (await res.json()) as {
+        driverTrip?: DriverTripView;
+        error?: string;
+        otpLocked?: boolean;
+        remainingAttempts?: number;
+      };
       if (!res.ok || !json.driverTrip) {
+        if (slot === 'pod' && (typeof json.remainingAttempts === 'number' || json.otpLocked)) {
+          const nextAttempts =
+            typeof json.remainingAttempts === 'number'
+              ? MAX_POD_OTP_ATTEMPTS - json.remainingAttempts
+              : MAX_POD_OTP_ATTEMPTS;
+          setTrip((prev) => ({
+            ...prev,
+            pod_otp_attempts: nextAttempts,
+            pod_otp_locked: Boolean(json.otpLocked || nextAttempts >= MAX_POD_OTP_ATTEMPTS),
+          }));
+        }
         throw new Error(json.error || 'Upload failed');
       }
       setTrip(json.driverTrip);
+      if (slot === 'pod') setPodOtpInput('');
       setCompressedSizes((prev) => ({ ...prev, [slot]: sizeKb }));
       pushToast(
         lang === 'hi'
@@ -500,7 +551,7 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
         'success'
       );
     } catch (err) {
-      if (compressed && isNetworkOfflineError(err)) {
+      if (compressed && isNetworkOfflineError(err) && !isPodOtpNeeded) {
         try {
           await enqueueDriverAction({
             tripId: trip.id,
@@ -605,6 +656,11 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
 
   const reportedLabel = formatShortTime(trip.reported_at);
   const unloadedLabel = formatShortTime(trip.unloaded_at);
+  const detentionStatus = computeDetentionStatus({
+    reportedAt: trip.reported_at,
+    unloadedAt: trip.unloaded_at,
+    freeHours: trip.detention_free_hours ?? 24,
+  });
 
   return (
     <div className="space-y-4 pb-[calc(6rem+env(safe-area-inset-bottom))] print:pb-0">
@@ -910,6 +966,28 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
                         : 'Mark Gate-In'}
                 </button>
               </div>
+              {trip.reported_at && (
+                <div
+                  className={`mt-2 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-[10px] font-bold ${
+                    detentionStatus.state === 'DETENTION_ACTIVE'
+                      ? 'bg-rose-950 text-rose-200 border border-rose-700'
+                      : detentionStatus.state === 'CLOSED'
+                        ? 'bg-stone-800 text-stone-300'
+                        : 'bg-sky-950 text-sky-200 border border-sky-800'
+                  }`}
+                >
+                  <Clock className="h-3 w-3" />
+                  {detentionStatus.state === 'DETENTION_ACTIVE'
+                    ? lang === 'hi'
+                      ? `Waiting: ${detentionStatus.elapsedHours}h (${detentionStatus.billableHours}h extra, ${detentionStatus.billableDays} din)`
+                      : `Detention Active: ${detentionStatus.elapsedHours}h (${detentionStatus.billableHours}h beyond ${detentionStatus.freeHours}h free)`
+                    : detentionStatus.state === 'CLOSED'
+                      ? `Gate wait closed: ${detentionStatus.elapsedHours}h (${detentionStatus.freeHours}h free)`
+                      : lang === 'hi'
+                        ? `Free waiting: ${detentionStatus.remainingFreeHours}h baaki (${detentionStatus.freeHours}h free)`
+                        : `Free waiting time: ${detentionStatus.remainingFreeHours}h left of ${detentionStatus.freeHours}h`}
+                </div>
+              )}
             </div>
 
             {/* Step 2: Bolt Seal Confirm / Update */}
@@ -1043,6 +1121,9 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
             const uploadedUrl = trip[step.field];
             const isBusy = uploadingSlot === step.slot;
             const kb = compressedSizes[step.slot];
+            const isPodStep = step.slot === 'pod';
+            const otpRequired = isPodStep && Boolean(trip.pod_otp_required && !trip.pod_otp_verified_at);
+            const otpLocked = otpRequired && Boolean(trip.pod_otp_locked);
             return (
               <div
                 key={step.slot}
@@ -1052,13 +1133,71 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
                     : 'border-stone-700 bg-[#24211f]'
                 }`}
               >
+                {isPodStep && trip.pod_otp_verified_at && (
+                  <div className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-emerald-900/70 px-2.5 py-1 font-mono text-[10px] font-bold text-emerald-200">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    {lang === 'hi' ? 'Receiver OTP Verify Ho Gaya ✓' : 'Consignee OTP Verified'}
+                  </div>
+                )}
+                {otpRequired && (
+                  <div
+                    className={`mb-3 rounded-xl border p-3 text-xs ${
+                      otpLocked
+                        ? 'border-rose-600 bg-rose-950/70 text-rose-100'
+                        : 'border-amber-600 bg-stone-900 text-amber-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between font-bold">
+                      <span>
+                        {otpLocked
+                          ? lang === 'hi'
+                            ? 'Delivery OTP Locked (5/5 Galat)'
+                            : 'Delivery OTP Locked (Max Attempts)'
+                          : lang === 'hi'
+                            ? 'Consignee 6-Digit Delivery OTP Daalein'
+                            : 'Enter 6-Digit Consignee Delivery OTP'}
+                      </span>
+                      <span className="font-mono text-[10px] text-amber-300">
+                        {trip.pod_otp_attempts || 0}/{MAX_POD_OTP_ATTEMPTS}
+                      </span>
+                    </div>
+                    {otpLocked ? (
+                      <p className="mt-1 text-[11px] text-rose-200">
+                        {lang === 'hi'
+                          ? 'Dispatch Admin ko call karke naya OTP reset karwayein.'
+                          : 'Too many wrong attempts. Call Dispatch Admin to reset delivery OTP.'}
+                      </p>
+                    ) : (
+                      <>
+                        <p className="mt-1 text-[11px] text-stone-300">
+                          {lang === 'hi'
+                            ? 'Party / receiver se 6-digit OTP lein. Online rehna zaroori hai.'
+                            : 'Ask the unloading receiver for the 6-digit OTP. Requires live internet.'}
+                        </p>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="\d{6}"
+                          maxLength={6}
+                          value={podOtpInput}
+                          onChange={(e) =>
+                            setPodOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                          }
+                          placeholder="000000"
+                          aria-label="Consignee 6-digit delivery OTP"
+                          className="mt-2 w-full rounded-lg border border-stone-600 bg-[#141210] px-3 py-2 text-center font-mono text-base font-extrabold tracking-[0.4em] text-[#f4d06f] focus:border-[#f4d06f] focus:outline-none"
+                        />
+                      </>
+                    )}
+                  </div>
+                )}
                 <label className="block cursor-pointer active:scale-[0.99]">
                   <input
                     type="file"
                     accept="image/*"
                     capture="environment"
                     className="hidden"
-                    disabled={isBusy}
+                    disabled={isBusy || otpLocked}
                     onChange={(e) => handleFileSelect(step.slot, e.target.files?.[0])}
                   />
                   <div className="flex items-center justify-between gap-3">

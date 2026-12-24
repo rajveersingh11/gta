@@ -11,16 +11,24 @@ export function isSupabaseAdminConfigured(): boolean {
   return configured;
 }
 
+let cachedAdminClient: { key: string; client: SupabaseClient } | null = null;
+
 export function createSupabaseAdminClient(): SupabaseClient {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !serviceKey) {
     throw new Error('Supabase Service Role env vars are not configured.');
   }
-  return createClient(url, serviceKey, {
+  const cacheKey = `${url}\n${serviceKey}`;
+  if (cachedAdminClient?.key === cacheKey) {
+    return cachedAdminClient.client;
+  }
+  const client = createClient(url, serviceKey, {
     auth: {
       autoRefreshToken: false,
       persistSession: false,
     },
   });
+  cachedAdminClient = { key: cacheKey, client };
+  return client;
 }
