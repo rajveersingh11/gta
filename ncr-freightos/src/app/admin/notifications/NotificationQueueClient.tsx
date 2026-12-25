@@ -46,6 +46,12 @@ export function NotificationQueueClient() {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [dispatchBusy, setDispatchBusy] = useState(false);
+  const [dispatchNotice, setDispatchNotice] = useState('');
+  const [providerStatus, setProviderStatus] = useState<{
+    webhookConfigured: boolean;
+    cronSecretConfigured: boolean;
+  } | null>(null);
   const [error, setError] = useState('');
   const pageSize = 50;
 
@@ -66,6 +72,7 @@ export function NotificationQueueClient() {
         const payload = (await response.json()) as {
           notifications?: NotificationRow[];
           metrics?: Metrics;
+          providerStatus?: { webhookConfigured: boolean; cronSecretConfigured: boolean };
           total?: number;
           error?: string;
         };
@@ -74,6 +81,7 @@ export function NotificationQueueClient() {
         }
         setNotifications(payload.notifications);
         if (payload.metrics) setMetrics(payload.metrics);
+        if (payload.providerStatus) setProviderStatus(payload.providerStatus);
         setTotal(payload.total || 0);
         setSelectedIds([]);
       } catch (loadError) {
@@ -162,6 +170,44 @@ export function NotificationQueueClient() {
     }
   }
 
+  async function handleDispatchNow() {
+    setDispatchBusy(true);
+    setError('');
+    setDispatchNotice('');
+    try {
+      const response = await fetch('/api/admin/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'dispatchNow' }),
+      });
+      const payload = (await response.json()) as {
+        scan?: { expiringPucCount: number; expiringEwayBillCount: number; queuedEwayAlerts: number };
+        dispatch?: { claimed: number; sent: number; retried: number; failed: number } | null;
+        webhookConfigured?: boolean;
+        error?: string;
+      };
+      if (!response.ok) {
+        throw new Error(payload.error || 'Unable to run dispatch & expiry scan.');
+      }
+      const scanText = payload.scan
+        ? `Scan: ${payload.scan.expiringPucCount} PUC, ${payload.scan.expiringEwayBillCount} EWB expiring (${payload.scan.queuedEwayAlerts} queued).`
+        : '';
+      const dispatchText = payload.dispatch
+        ? ` Dispatched ${payload.dispatch.claimed} (${payload.dispatch.sent} sent, ${payload.dispatch.retried} retried, ${payload.dispatch.failed} failed).`
+        : payload.webhookConfigured === false
+          ? ' Webhook not configured — alerts queued only.'
+          : '';
+      setDispatchNotice(`${scanText}${dispatchText}`.trim());
+      await loadNotifications();
+    } catch (dispatchError) {
+      setError(
+        dispatchError instanceof Error ? dispatchError.message : 'Unable to run dispatch.'
+      );
+    } finally {
+      setDispatchBusy(false);
+    }
+  }
+
   const failedSelected = selectedIds.filter((id) =>
     notifications.some((n) => n.id === id && n.status === 'FAILED')
   );
@@ -176,16 +222,46 @@ export function NotificationQueueClient() {
             Delivery metrics, attempt history, filtering, and single/bulk failed-message replay.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadNotifications()}
-          disabled={loading}
-          className="inline-flex items-center gap-2 rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-bold text-stone-700 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {providerStatus && (
+            <span
+              className={`rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-bold ${
+                providerStatus.webhookConfigured
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-amber-200 bg-amber-50 text-amber-800'
+              }`}
+            >
+              {providerStatus.webhookConfigured
+                ? 'Webhook Ready'
+                : 'Webhook Unconfigured (Queue Only)'}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleDispatchNow()}
+            disabled={dispatchBusy || loading}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#e85d3f] px-3 py-2 text-xs font-bold text-white hover:bg-[#d14c30] disabled:opacity-50"
+          >
+            <RotateCcw className={`h-3.5 w-3.5 ${dispatchBusy ? 'animate-spin' : ''}`} />
+            {dispatchBusy ? 'Scanning...' : 'Run Dispatch & Expiry Scan'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadNotifications()}
+            disabled={loading}
+            className="inline-flex items-center gap-2 rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-bold text-stone-700 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
       </header>
+
+      {dispatchNotice && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">
+          {dispatchNotice}
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {(

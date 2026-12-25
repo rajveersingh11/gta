@@ -4,8 +4,14 @@ import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getServerSession } from '@/lib/auth/session';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/server';
+import {
+  dispatchQueuedNotifications,
+  getNotificationProviderStatus,
+  runReminderAndComplianceScans,
+} from '@/lib/notifications/delivery';
 
-const retrySchema = z.union([
+const postActionSchema = z.union([
+  z.object({ action: z.literal('dispatchNow') }),
   z.object({ id: z.string().uuid() }),
   z.object({ ids: z.array(z.string().uuid()).min(1).max(50) }),
 ]);
@@ -78,6 +84,7 @@ export async function GET(req: Request) {
       notifications: data || [],
       total: count || 0,
       metrics,
+      providerStatus: getNotificationProviderStatus(),
       limit,
       offset,
     });
@@ -97,14 +104,43 @@ export async function POST(req: Request) {
   const limited = await enforceApiRateLimit(req, 'admin-notif-retry', session.uid, 30, 900);
   if (limited) return limited;
   try {
-    const parsed = retrySchema.safeParse(await req.json());
+    const parsed = postActionSchema.safeParse(await req.json());
     if (!parsed.success) {
-      return NextResponse.json({ error: 'A valid notification ID list is required.' }, { status: 400 });
+      return NextResponse.json({ error: 'A valid notification action or ID list is required.' }, { status: 400 });
     }
     if (!isSupabaseAdminConfigured()) {
       return NextResponse.json({ error: 'Persistent notification storage is required.' }, { status: 503 });
     }
-    const targetIds = 'ids' in parsed.data ? parsed.data.ids : [parsed.data.id];
+
+    if ('action' in parsed.data && parsed.data.action === 'dispatchNow') {
+      const providerStatus = getNotificationProviderStatus();
+      const scan = await runReminderAndComplianceScans();
+      let dispatch: { claimed: number; sent: number; retried: number; failed: number } | null = null;
+      if (providerStatus.webhookConfigured) {
+        dispatch = await dispatchQueuedNotifications(req, { skipCronAuth: true });
+      }
+      await recordOperationalAudit(req, session, {
+        action: 'ADMIN_NOTIFICATION_DISPATCH',
+        entityType: 'trip_notification',
+        entityId: 'scan-and-dispatch',
+        details: {
+          expiringPucCount: scan.expiringPucCount,
+          expiringEwayBillCount: scan.expiringEwayBillCount,
+          queuedEwayAlerts: scan.queuedEwayAlerts,
+          claimed: dispatch?.claimed ?? 0,
+          sent: dispatch?.sent ?? 0,
+          webhookConfigured: providerStatus.webhookConfigured,
+        },
+      });
+      return NextResponse.json({
+        success: true,
+        scan,
+        dispatch,
+        webhookConfigured: providerStatus.webhookConfigured,
+      });
+    }
+
+    const targetIds = 'ids' in parsed.data ? parsed.data.ids : 'id' in parsed.data ? [parsed.data.id] : [];
     const nowIso = new Date().toISOString();
     const { data, error } = await createSupabaseAdminClient()
       .from('trip_notifications')

@@ -12,6 +12,7 @@
     "verify:config": "node scripts/verify-production-env.mjs",
     "verify:migrations": "node scripts/verify-migrations.mjs",
     "verify:app": "node scripts/verify-app.mjs",
+    "verify:supabase": "node --env-file=.env.local scripts/verify-supabase.mjs",
     "media:generate": "node scripts/generate-flow-assets.mjs",
     "media:optimize": "node scripts/optimize-flow-videos.mjs",
     "verify:media": "node scripts/verify-media-ui.mjs",

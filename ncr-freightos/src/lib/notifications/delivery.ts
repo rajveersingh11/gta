@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/server';
+import { queueComplianceExpiryAlerts } from '@/lib/compliance/expiryScanner';
 
 export type NotificationChannel = 'EMAIL' | 'WHATSAPP';
 export type NotificationEventType =
@@ -261,6 +262,30 @@ function isValidCronToken(req: Request): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+export function getNotificationProviderStatus(): {
+  webhookConfigured: boolean;
+  cronSecretConfigured: boolean;
+} {
+  const rawUrl = process.env.NOTIFICATION_PROVIDER_URL?.trim();
+  const token = process.env.NOTIFICATION_PROVIDER_TOKEN?.trim();
+  let webhookValid = false;
+  if (rawUrl && token) {
+    try {
+      const url = new URL(rawUrl);
+      webhookValid =
+        (process.env.NODE_ENV !== 'production' || url.protocol === 'https:') &&
+        !url.username &&
+        !url.password;
+    } catch {
+      webhookValid = false;
+    }
+  }
+  return {
+    webhookConfigured: webhookValid,
+    cronSecretConfigured: Boolean(process.env.NOTIFICATION_CRON_SECRET?.trim()),
+  };
+}
+
 function getProviderConfig(): { url: URL; token: string } {
   const rawUrl = process.env.NOTIFICATION_PROVIDER_URL?.trim();
   const token = process.env.NOTIFICATION_PROVIDER_TOKEN?.trim();
@@ -280,20 +305,37 @@ function retryDelaySeconds(attempts: number): number {
   return [60, 300, 900, 3600][Math.min(Math.max(attempts - 1, 0), 3)];
 }
 
-export async function dispatchQueuedNotifications(req: Request): Promise<{
+export async function runReminderAndComplianceScans(): Promise<{
+  expiringPucCount: number;
+  expiringEwayBillCount: number;
+  queuedEwayAlerts: number;
+}> {
+  if (!isSupabaseAdminConfigured()) {
+    throw new Error('Persistent notification storage must be configured.');
+  }
+  await enqueuePendingPodReminders();
+  await enqueueOverdueTripAlerts();
+  return await queueComplianceExpiryAlerts();
+}
+
+export async function dispatchQueuedNotifications(
+  req: Request,
+  options?: { skipCronAuth?: boolean }
+): Promise<{
   claimed: number;
   sent: number;
   retried: number;
   failed: number;
 }> {
-  if (!isValidCronToken(req)) throw new Error('Notification dispatch authorization failed.');
+  if (!options?.skipCronAuth && !isValidCronToken(req)) {
+    throw new Error('Notification dispatch authorization failed.');
+  }
   if (!isSupabaseAdminConfigured()) {
     throw new Error('Persistent notification storage must be configured.');
   }
   const provider = getProviderConfig();
   const client = createSupabaseAdminClient();
-  await enqueuePendingPodReminders();
-  await enqueueOverdueTripAlerts();
+  await runReminderAndComplianceScans();
   const { data, error } = await client.rpc('claim_trip_notifications', { batch_size: 20 });
   if (error) throw new Error(`Unable to claim notifications: ${error.message}`);
 

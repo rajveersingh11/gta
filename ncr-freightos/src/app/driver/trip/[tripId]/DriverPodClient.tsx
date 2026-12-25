@@ -140,6 +140,14 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
   const [queueUnavailable, setQueueUnavailable] = useState(false);
   const [syncingQueue, setSyncingQueue] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
+  const [expenseCategory, setExpenseCategory] = useState<'FUEL' | 'TOLL' | 'OTHER'>('FUEL');
+  const [expenseAmount, setExpenseAmount] = useState('');
+  const [expenseDescription, setExpenseDescription] = useState('');
+  const [expenseReceipt, setExpenseReceipt] = useState<File | null>(null);
+  const [expenseBusy, setExpenseBusy] = useState(false);
+  const [submittedExpenses, setSubmittedExpenses] = useState<
+    Array<{ id: string; category: string; amount: number; description: string; status: string }>
+  >([]);
   const syncQueueRef = useRef<() => Promise<void>>(async () => {});
 
   const completedCount = UPLOAD_STEPS.filter((s) => Boolean(trip[s.field])).length;
@@ -575,6 +583,61 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
       pushToast(err instanceof Error ? err.message : 'Photo upload failed', 'error');
     } finally {
       setUploadingSlot(null);
+    }
+  }
+
+  async function handleSubmitExpense(e: React.FormEvent) {
+    e.preventDefault();
+    const driverToken = getDriverTokenFromUrl();
+    if (!driverToken) {
+      pushToast('Valid driver token is required.', 'error');
+      return;
+    }
+    const parsedAmount = Number(expenseAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      pushToast('Enter a valid expense amount in INR.', 'error');
+      return;
+    }
+    if (expenseDescription.trim().length < 3) {
+      pushToast('Enter a brief note (at least 3 characters).', 'error');
+      return;
+    }
+    setExpenseBusy(true);
+    try {
+      const formData = new FormData();
+      formData.append('tripId', trip.id);
+      formData.append('driverToken', driverToken);
+      formData.append('category', expenseCategory);
+      formData.append('amount', String(parsedAmount));
+      formData.append('description', expenseDescription.trim());
+      if (expenseReceipt) {
+        formData.append('evidence', expenseReceipt);
+      }
+      const res = await fetch('/api/driver/expenses', {
+        method: 'POST',
+        body: formData,
+      });
+      const json = (await res.json()) as {
+        cost?: { id: string; category: string; amount: number; description: string; status: string };
+        error?: string;
+      };
+      if (!res.ok || !json.cost) {
+        throw new Error(json.error || 'Unable to submit expense claim.');
+      }
+      setSubmittedExpenses((prev) => [json.cost!, ...prev]);
+      setExpenseAmount('');
+      setExpenseDescription('');
+      setExpenseReceipt(null);
+      pushToast(
+        lang === 'hi'
+          ? 'Kharch claim approval ke liye bheja gaya'
+          : 'Expense claim submitted for admin approval',
+        'success'
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Expense claim failed', 'error');
+    } finally {
+      setExpenseBusy(false);
     }
   }
 
@@ -1259,6 +1322,108 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
               </div>
             );
           })}
+
+          {/* Road Expense Claim (Fuel / Toll / Other) */}
+          {!['Digital POD', 'Hard Copy POD', 'Settled'].includes(trip.pod_status) && (
+            <form
+              onSubmit={handleSubmitExpense}
+              className="rounded-2xl border border-stone-800 bg-[#24211f] p-4 shadow-sm"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#f4d06f]">
+                    {lang === 'hi' ? 'Raaste ka Kharch' : 'Road Expense Claim'}
+                  </div>
+                  <h3 className="text-sm font-extrabold text-white">
+                    {lang === 'hi'
+                      ? 'Diesel / Toll / Unloading Parchi'
+                      : 'Fuel / Toll / Loading Receipt'}
+                  </h3>
+                </div>
+                <span className="rounded-md bg-stone-800 px-2 py-0.5 text-[10px] font-bold text-stone-300">
+                  Admin Approval
+                </span>
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <select
+                  aria-label="Expense category"
+                  value={expenseCategory}
+                  onChange={(e) =>
+                    setExpenseCategory(e.target.value as 'FUEL' | 'TOLL' | 'OTHER')
+                  }
+                  className="rounded-xl border border-stone-700 bg-[#181614] px-3 py-2 text-xs font-bold text-white"
+                >
+                  <option value="FUEL">FUEL (Diesel)</option>
+                  <option value="TOLL">TOLL (FASTag/Slip)</option>
+                  <option value="OTHER">OTHER (Loading/Misc)</option>
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  max={250000}
+                  step="1"
+                  placeholder="Amount (INR)"
+                  value={expenseAmount}
+                  onChange={(e) => setExpenseAmount(e.target.value)}
+                  className="rounded-xl border border-stone-700 bg-[#181614] px-3 py-2 font-mono text-xs text-white placeholder:text-stone-500"
+                />
+              </div>
+
+              <input
+                type="text"
+                maxLength={300}
+                placeholder={
+                  lang === 'hi'
+                    ? 'Details likhein (e.g. KMP Toll / 50L Diesel)'
+                    : 'Note (e.g. KMP Toll plaza / 50L Diesel)'
+                }
+                value={expenseDescription}
+                onChange={(e) => setExpenseDescription(e.target.value)}
+                className="mt-2 w-full rounded-xl border border-stone-700 bg-[#181614] px-3 py-2 text-xs text-white placeholder:text-stone-500"
+              />
+
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-700 bg-[#181614] px-3 py-2 text-[11px] font-bold text-stone-300 hover:border-[#f4d06f]">
+                  <Camera className="h-3.5 w-3.5 text-[#f4d06f]" />
+                  <span>
+                    {expenseReceipt ? expenseReceipt.name.slice(0, 22) : 'Attach Receipt (optional)'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                    className="hidden"
+                    onChange={(e) => setExpenseReceipt(e.target.files?.[0] || null)}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={expenseBusy || !isOnline}
+                  className="rounded-xl bg-[#e85d3f] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#d14d31] disabled:opacity-50"
+                >
+                  {expenseBusy ? 'Submitting...' : 'Submit Claim'}
+                </button>
+              </div>
+
+              {submittedExpenses.length > 0 && (
+                <div className="mt-3 space-y-1.5 border-t border-stone-800 pt-2.5">
+                  {submittedExpenses.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between rounded-lg bg-[#181614] px-2.5 py-1.5 text-[11px]"
+                    >
+                      <span className="font-semibold text-stone-200">
+                        {item.category} • ₹{item.amount} ({item.description})
+                      </span>
+                      <span className="rounded bg-amber-900/50 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                        {item.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </form>
+          )}
         </div>
       )}
 

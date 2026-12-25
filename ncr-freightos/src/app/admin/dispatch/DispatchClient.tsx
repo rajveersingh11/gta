@@ -32,6 +32,7 @@ import {
   formatINR,
   formatWhatsAppUrl,
 } from '@/lib/utils/compliance';
+import { scanComplianceExpiries } from '@/lib/compliance/expiryScanner';
 import {
   computeDetentionStatus,
   evaluateClientCreditGate,
@@ -367,8 +368,34 @@ export function DispatchClient({
     { key: 'settled', label: 'Settled' },
   ];
 
+  const complianceScan = useMemo(
+    () =>
+      scanComplianceExpiries({
+        vehicles: [],
+        trips: bundles.map((b) => b.trip),
+      }),
+    [bundles]
+  );
+
   return (
     <div className="space-y-5">
+      {complianceScan.expiringEwayBills.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+            <span>
+              E-Way Bill Expiry Alert: {complianceScan.expiringEwayBills.length} active trip(s)
+              {complianceScan.expiringEwayBills
+                .slice(0, 3)
+                .map((item) => ` ${item.lr_number} (${item.expired ? 'EXPIRED' : `${item.hoursRemaining}h left`})`)
+                .join(',')}
+            </span>
+          </div>
+          <span className="font-mono text-[11px] font-bold text-amber-800">
+            Extend Part-B / EWB
+          </span>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
