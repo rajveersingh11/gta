@@ -17,8 +17,11 @@ import {
   createFleetRecord,
   createPortalUser,
   createVehicleRecord,
+  findClientByGstin,
   findFleetByOwnerPan,
   findPortalUserByEmail,
+  findVehicleByNumber,
+  rollbackSignupEntities,
 } from '@/lib/data/repository';
 import { SessionContext } from '@/types/freight';
 
@@ -109,9 +112,17 @@ export async function POST(req: Request) {
       );
     }
 
-    const passwordHash = d.password ? hashPassword(d.password) : null;
+    const createdIds: {
+      clientId?: string;
+      fleetId?: string;
+      vehicleId?: string;
+      userId?: string;
+    } = {};
 
-    if (d.role === 'admin') {
+    try {
+      const passwordHash = d.password ? hashPassword(d.password) : null;
+
+      if (d.role === 'admin') {
       if (!(await consumeAuthRateLimit(req, 'admin-invite', d.email, 5, 3600))) {
         await recordAuthEvent(req, 'ADMIN_INVITE', 'THROTTLED', d.email);
         return NextResponse.json(
@@ -172,6 +183,18 @@ export async function POST(req: Request) {
         );
       }
 
+      const existingClient = await findClientByGstin(gstin);
+      if (existingClient) {
+        await recordAuthEvent(req, 'SIGNUP', 'FAILURE', d.email);
+        return NextResponse.json(
+          {
+            error:
+              'A factory client account is already registered for this GSTIN. Ask your company admin or Dispatch Desk for access.',
+          },
+          { status: 409 }
+        );
+      }
+
       const client = await createClientRecord({
         auth_uid: firebaseUid,
         company_name: d.companyName,
@@ -187,6 +210,7 @@ export async function POST(req: Request) {
         credit_days: 7,
         is_rcm_applicable: true,
       });
+      createdIds.clientId = client.id;
 
       const user = await createPortalUser({
         email: d.email,
@@ -197,6 +221,7 @@ export async function POST(req: Request) {
         display_name: d.displayName,
         client_id: client.id,
       });
+      createdIds.userId = user.id;
 
       const session: SessionContext = {
         role: 'client',
@@ -241,11 +266,24 @@ export async function POST(req: Request) {
       );
     }
 
+    const existingVehicle = await findVehicleByNumber(vehicleNumber);
+    if (existingVehicle) {
+      await recordAuthEvent(req, 'SIGNUP', 'FAILURE', d.email);
+      return NextResponse.json(
+        {
+          error:
+            'This vehicle registration number is already linked to an existing fleet.',
+        },
+        { status: 409 }
+      );
+    }
+
     const fleet = await createFleetRecord({
       name: `${d.displayName} Fleet`,
       owner_pan: ownerPan,
       owner_phone: ownerPhone,
     });
+    createdIds.fleetId = fleet.id;
 
     const vehicle = await createVehicleRecord({
       fleet_id: fleet.id,
@@ -262,6 +300,7 @@ export async function POST(req: Request) {
       bs6_ncr_compliant: true,
       is_blacklisted: false,
     });
+    createdIds.vehicleId = vehicle.id;
 
     const user = await createPortalUser({
       email: d.email,
@@ -274,6 +313,7 @@ export async function POST(req: Request) {
       owner_pan: ownerPan,
       owner_phone: ownerPhone,
     });
+    createdIds.userId = user.id;
 
     await addFleetMember({
       fleet_id: fleet.id,
@@ -298,6 +338,10 @@ export async function POST(req: Request) {
     const res = NextResponse.json({ session, vehicle }, { status: 201 });
     setSessionCookie(res, token);
     return res;
+    } catch (innerErr) {
+      await rollbackSignupEntities(createdIds).catch(() => {});
+      throw innerErr;
+    }
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Signup failed' },

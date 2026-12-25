@@ -31,6 +31,7 @@ import {
   Trip,
   TripBundle,
   TripFinancials,
+  TripWaypoint,
   Vehicle,
 } from '@/types/freight';
 import {
@@ -86,6 +87,10 @@ function readSandboxDb(): SandboxDatabase {
       }
       if (!parsed.recurring_booking_templates) {
         parsed.recurring_booking_templates = [];
+        writeSandboxDb(parsed);
+      }
+      if (!parsed.trip_waypoints) {
+        parsed.trip_waypoints = [];
         writeSandboxDb(parsed);
       }
       if (!parsed.invoice_disputes) {
@@ -482,6 +487,81 @@ export async function findFleetByOwnerPan(ownerPan: string): Promise<Fleet | nul
     .maybeSingle();
   if (error) throw new Error(error.message);
   return data as Fleet | null;
+}
+
+export async function findClientByGstin(gstin: string): Promise<Client | null> {
+  const normalized = gstin.trim().toUpperCase();
+  if (!normalized) return null;
+  if (!isSupabaseAdminConfigured()) {
+    return readSandboxDb().clients.find((c) => c.gstin.toUpperCase() === normalized) || null;
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('clients')
+    .select('*')
+    .eq('gstin', normalized)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as Client | null;
+}
+
+export async function findVehicleByNumber(vehicleNumber: string): Promise<Vehicle | null> {
+  const normalized = vehicleNumber.trim().toUpperCase().replace(/\s+/g, '');
+  if (!normalized) return null;
+  if (!isSupabaseAdminConfigured()) {
+    return (
+      readSandboxDb().vehicles.find(
+        (v) => v.vehicle_number.toUpperCase().replace(/\s+/g, '') === normalized
+      ) || null
+    );
+  }
+  const { data, error } = await createSupabaseAdminClient()
+    .from('vehicles')
+    .select('*')
+    .eq('vehicle_number', normalized)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as Vehicle | null;
+}
+
+export async function rollbackSignupEntities(ids: {
+  clientId?: string;
+  fleetId?: string;
+  vehicleId?: string;
+  userId?: string;
+}): Promise<void> {
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    if (ids.userId) {
+      db.fleet_members = db.fleet_members.filter((m) => m.user_id !== ids.userId);
+      db.portal_users = db.portal_users.filter((u) => u.id !== ids.userId);
+    }
+    if (ids.vehicleId) {
+      db.vehicles = db.vehicles.filter((v) => v.id !== ids.vehicleId);
+    }
+    if (ids.fleetId) {
+      db.fleets = db.fleets.filter((f) => f.id !== ids.fleetId);
+    }
+    if (ids.clientId) {
+      db.clients = db.clients.filter((c) => c.id !== ids.clientId);
+    }
+    writeSandboxDb(db);
+    return;
+  }
+
+  const sb = createSupabaseAdminClient();
+  if (ids.userId) {
+    await sb.from('fleet_members').delete().eq('user_id', ids.userId);
+    await sb.from('portal_users').delete().eq('id', ids.userId);
+  }
+  if (ids.vehicleId) {
+    await sb.from('vehicles').delete().eq('id', ids.vehicleId);
+  }
+  if (ids.fleetId) {
+    await sb.from('fleets').delete().eq('id', ids.fleetId);
+  }
+  if (ids.clientId) {
+    await sb.from('clients').delete().eq('id', ids.clientId);
+  }
 }
 
 export async function createFleetRecord(input: {
@@ -1109,7 +1189,10 @@ export async function listTripBundles(filters?: {
         const financials = db.financials.find((f) => f.trip_id === trip.id);
         if (!client || !financials) return null;
         const payment_events = db.payment_events.filter((e) => e.trip_id === trip.id);
-        return { trip, client, vehicle, financials, payment_events };
+        const waypoints = (db.trip_waypoints || [])
+          .filter((w) => w.trip_id === trip.id)
+          .sort((a, b) => a.seq_order - b.seq_order);
+        return { trip, client, vehicle, financials, payment_events, waypoints };
       })
       .filter((b): b is TripBundle => {
         if (!b) return false;
@@ -1143,7 +1226,7 @@ export async function listTripBundles(filters?: {
   const sb = createSupabaseAdminClient();
   let query = sb
     .from('trips')
-    .select('*, clients(*), vehicles(*), financials(*), payment_events(*)')
+    .select('*, clients(*), vehicles(*), financials(*), payment_events(*), trip_waypoints(*)')
     .order('created_at', { ascending: false });
 
   if (filters?.clientId) {
@@ -1198,10 +1281,13 @@ export async function listTripBundles(filters?: {
       const finRaw = Array.isArray(row.financials) ? row.financials[0] : row.financials;
       const financials = finRaw as TripFinancials | undefined;
       const payment_events = (row.payment_events as PaymentEvent[]) || [];
+      const waypoints = ((row.trip_waypoints as TripWaypoint[]) || [])
+        .slice()
+        .sort((a, b) => a.seq_order - b.seq_order);
       if (!client || !financials) return null;
 
       const trip: Trip = { ...(row as unknown as Trip) };
-      return { trip, client, vehicle, financials, payment_events };
+      return { trip, client, vehicle, financials, payment_events, waypoints };
     })
     .filter((b): b is TripBundle => {
       if (!b) return false;
@@ -1317,7 +1403,18 @@ export async function getDriverTripView(
     pod_otp_attempts: otpAttempts,
     pod_otp_locked: otpRequired && otpAttempts >= MAX_POD_OTP_ATTEMPTS,
     detention_free_hours: Number(trip.detention_free_hours || firm.detention_free_hours_default || 24),
+    waypoints: bundle.waypoints || [],
   };
+}
+
+export interface CreateTripWaypointInput {
+  stop_type: 'PICKUP' | 'DROP';
+  location_name: string;
+  address?: string | null;
+  city?: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  notes?: string | null;
 }
 
 export interface CreateTripInput {
@@ -1344,6 +1441,7 @@ export interface CreateTripInput {
   eway_bill_no?: string;
   bolt_seal_number?: string;
   detention_free_hours?: number;
+  waypoints?: CreateTripWaypointInput[];
   client_freight: number;
   truck_hire: number;
 }
@@ -1449,11 +1547,29 @@ export async function createTripWithFinancials(input: CreateTripInput): Promise<
 
     db.trips.unshift(trip);
     db.financials.unshift(financials);
+    const createdWaypoints: TripWaypoint[] = (input.waypoints || []).map((w, idx) => ({
+      id: crypto.randomUUID(),
+      trip_id: tripId,
+      seq_order: idx + 1,
+      stop_type: w.stop_type,
+      location_name: w.location_name,
+      address: w.address || null,
+      city: w.city || null,
+      contact_name: w.contact_name || null,
+      contact_phone: w.contact_phone || null,
+      arrived_at: null,
+      departed_at: null,
+      notes: w.notes || null,
+      created_at: now,
+    }));
+    if (createdWaypoints.length > 0) {
+      db.trip_waypoints = [...(db.trip_waypoints || []), ...createdWaypoints];
+    }
     writeSandboxDb(db);
 
     const client = db.clients.find((c) => c.id === input.client_id)!;
     const vehicle = db.vehicles.find((v) => v.id === input.vehicle_id) || null;
-    return { trip, client, vehicle, financials, payment_events: [] };
+    return { trip, client, vehicle, financials, payment_events: [], waypoints: createdWaypoints };
   }
 
   const sb = createSupabaseAdminClient();
@@ -1518,9 +1634,77 @@ export async function createTripWithFinancials(input: CreateTripInput): Promise<
   });
   if (finErr) throw new Error(finErr.message);
 
+  if (input.waypoints && input.waypoints.length > 0) {
+    const waypointRows = input.waypoints.map((w, idx) => ({
+      trip_id: tripId,
+      seq_order: idx + 1,
+      stop_type: w.stop_type,
+      location_name: w.location_name,
+      address: w.address || null,
+      city: w.city || null,
+      contact_name: w.contact_name || null,
+      contact_phone: w.contact_phone || null,
+      notes: w.notes || null,
+    }));
+    const { error: wpErr } = await sb.from('trip_waypoints').insert(waypointRows);
+    if (wpErr) throw new Error(`Unable to save trip waypoints: ${wpErr.message}`);
+  }
+
   const bundle = await getTripBundle((tripData as Trip).id);
   if (!bundle) throw new Error('Failed to load created trip');
   return bundle;
+}
+
+export async function updateWaypointTimestamp(
+  tripId: string,
+  waypointId: string,
+  event: 'arrive' | 'depart'
+): Promise<TripBundle> {
+  const now = new Date().toISOString();
+  if (!isSupabaseAdminConfigured()) {
+    const db = readSandboxDb();
+    const wp = (db.trip_waypoints || []).find(
+      (w) => w.id === waypointId && w.trip_id === tripId
+    );
+    if (!wp) throw new Error('Waypoint not found.');
+    if (event === 'arrive' && !wp.arrived_at) wp.arrived_at = now;
+    if (event === 'depart') {
+      if (!wp.arrived_at) wp.arrived_at = now;
+      if (!wp.departed_at) wp.departed_at = now;
+    }
+    writeSandboxDb(db);
+    const updated = await getTripBundle(tripId);
+    if (!updated) throw new Error('Trip not found.');
+    return updated;
+  }
+
+  const sb = createSupabaseAdminClient();
+  const { data: existing, error: fetchErr } = await sb
+    .from('trip_waypoints')
+    .select('id, arrived_at, departed_at')
+    .eq('id', waypointId)
+    .eq('trip_id', tripId)
+    .maybeSingle();
+  if (fetchErr) throw new Error(fetchErr.message);
+  if (!existing) throw new Error('Waypoint not found.');
+
+  const patch: Record<string, string> = {};
+  if (event === 'arrive' && !existing.arrived_at) patch.arrived_at = now;
+  if (event === 'depart') {
+    if (!existing.arrived_at) patch.arrived_at = now;
+    if (!existing.departed_at) patch.departed_at = now;
+  }
+  if (Object.keys(patch).length > 0) {
+    const { error: updateErr } = await sb
+      .from('trip_waypoints')
+      .update(patch)
+      .eq('id', waypointId)
+      .eq('trip_id', tripId);
+    if (updateErr) throw new Error(updateErr.message);
+  }
+  const updated = await getTripBundle(tripId);
+  if (!updated) throw new Error('Trip not found.');
+  return updated;
 }
 
 export async function updateTripKycAndMeta(

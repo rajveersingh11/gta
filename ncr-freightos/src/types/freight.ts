@@ -323,12 +323,29 @@ export interface PaymentEvent {
   created_at: string;
 }
 
+export interface TripWaypoint {
+  id: string;
+  trip_id: string;
+  seq_order: number;
+  stop_type: 'PICKUP' | 'DROP';
+  location_name: string;
+  address?: string | null;
+  city?: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  arrived_at?: string | null;
+  departed_at?: string | null;
+  notes?: string | null;
+  created_at: string;
+}
+
 export interface TripBundle {
   trip: Trip;
   client: Client;
   vehicle: Vehicle | null;
   financials: TripFinancials;
   payment_events: PaymentEvent[];
+  waypoints?: TripWaypoint[];
 }
 
 /**
@@ -378,6 +395,7 @@ export interface DriverTripView {
   pod_otp_attempts?: number;
   pod_otp_locked?: boolean;
   detention_free_hours?: number;
+  waypoints?: TripWaypoint[];
 }
 
 export interface SessionContext {

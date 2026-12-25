@@ -40,6 +40,20 @@ const createTripSchema = z.object({
   bolt_seal_number: z.string().optional(),
   detention_free_hours: z.number().int().min(1).max(168).optional(),
   admin_credit_override: z.boolean().optional(),
+  waypoints: z
+    .array(
+      z.object({
+        stop_type: z.enum(['PICKUP', 'DROP']),
+        location_name: z.string().trim().min(2).max(160),
+        address: z.string().trim().max(300).optional().nullable(),
+        city: z.string().trim().max(120).optional().nullable(),
+        contact_name: z.string().trim().max(120).optional().nullable(),
+        contact_phone: z.string().trim().max(30).optional().nullable(),
+        notes: z.string().trim().max(300).optional().nullable(),
+      })
+    )
+    .max(10)
+    .optional(),
   client_freight: z.number().min(0),
   truck_hire: z.number().min(0),
 });
@@ -197,6 +211,7 @@ export async function POST(req: Request) {
       eway_bill_no: data.eway_bill_no,
       bolt_seal_number: data.bolt_seal_number,
       detention_free_hours: session.role === 'admin' ? data.detention_free_hours : undefined,
+      waypoints: data.waypoints,
       client_freight: data.client_freight,
       truck_hire: session.role === 'client' ? Math.round(data.client_freight * 0.9) : data.truck_hire,
     });

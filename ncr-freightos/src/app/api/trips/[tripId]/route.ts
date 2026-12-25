@@ -27,6 +27,7 @@ import {
   resetTripPodOtp,
   saveTripPhoto,
   updateTripKycAndMeta,
+  updateWaypointTimestamp,
 } from '@/lib/data/repository';
 import {
   KycChecklistState,
@@ -137,8 +138,11 @@ export async function PATCH(
         | 'update_eta'
         | 'add_halting'
         | 'accept_load'
-        | 'assign_driver';
+        | 'assign_driver'
+        | 'update_waypoint';
       checkinType?: 'gate_in' | 'confirm_seal' | 'arrived_drop';
+      waypointId?: string;
+      waypointEvent?: 'arrive' | 'depart';
       driverToken?: string;
       podOtp?: string;
       detention_free_hours?: number;
@@ -160,6 +164,49 @@ export async function PATCH(
       clientHaltingDelta?: number;
       truckHaltingDelta?: number;
     };
+
+    if (body.action === 'update_waypoint') {
+      if (!body.waypointId || !body.waypointEvent || !['arrive', 'depart'].includes(body.waypointEvent)) {
+        return NextResponse.json(
+          { error: 'waypointId and waypointEvent (arrive or depart) are required.' },
+          { status: 400 }
+        );
+      }
+      const existing = await getTripBundle(tripId);
+      if (!existing) {
+        return NextResponse.json({ error: 'Trip not found' }, { status: 404 });
+      }
+      const tokenMatches = Boolean(
+        body.driverToken &&
+          existing.trip.driver_token &&
+          safeEqualString(body.driverToken, existing.trip.driver_token) &&
+          (!session || session.role === 'driver')
+      );
+      const isAdmin = session?.role === 'admin';
+      if (!isAdmin && !tokenMatches) {
+        return NextResponse.json({ error: 'Driver token or admin access required.' }, { status: 403 });
+      }
+      const updated = await updateWaypointTimestamp(
+        tripId,
+        body.waypointId,
+        body.waypointEvent
+      );
+      await recordOperationalAudit(
+        req,
+        session || { uid: `driver:${tripId}`, role: 'driver', isDemo: false },
+        {
+          action: 'TRIP_WAYPOINT_UPDATED',
+          entityType: 'trip_waypoint',
+          entityId: body.waypointId,
+          details: { tripId, event: body.waypointEvent },
+        }
+      );
+      if (isAdmin) {
+        return NextResponse.json({ bundle: updated });
+      }
+      const driverTrip = await getDriverTripView(tripId, body.driverToken);
+      return NextResponse.json({ driverTrip });
+    }
 
     if (body.action === 'upload_photo') {
       if (!body.photoSlot || !body.photoUrl) {

@@ -35,10 +35,12 @@ export async function POST(req: Request) {
   try {
     const contentType = req.headers.get('content-type') || '';
     let evidenceFile: File | null = null;
+    let captureMode: string | null = null;
     let rawBody: unknown;
 
     if (contentType.includes('multipart/form-data')) {
       const form = await req.formData();
+      captureMode = String(form.get('captureMode') || '').trim() || null;
       const fileEntry = form.get('evidence');
       if (fileEntry !== null && fileEntry !== '' && !(fileEntry instanceof File)) {
         return NextResponse.json(
@@ -123,7 +125,13 @@ export async function POST(req: Request) {
           action: 'DRIVER_COST_SUBMITTED',
           entityType: 'trip_cost',
           entityId: tripId,
-          details: { category, amount, hasEvidence: Boolean(evidenceBytes), mode: 'SANDBOX' },
+          details: {
+            category,
+            amount,
+            hasEvidence: Boolean(evidenceBytes),
+            captureMode,
+            mode: 'SANDBOX',
+          },
         }
       );
       return NextResponse.json(
@@ -197,7 +205,7 @@ export async function POST(req: Request) {
         action: 'DRIVER_COST_SUBMITTED',
         entityType: 'trip_cost',
         entityId: data.id,
-        details: { tripId, category, amount, hasEvidence: Boolean(evidenceRef) },
+        details: { tripId, category, amount, hasEvidence: Boolean(evidenceRef), captureMode },
       }
     );
 

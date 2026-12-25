@@ -11,6 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { PartnerDriver, Vehicle, VehicleType } from '@/types/freight';
+import { scanComplianceExpiries } from '@/lib/compliance/expiryScanner';
 import { useToast } from '@/components/ui/ToastProvider';
 
 export function PartnerFleetClient({
@@ -58,6 +59,7 @@ export function PartnerFleetClient({
   // Add Truck form
   const [vehNo, setVehNo] = useState('');
   const [vehType, setVehType] = useState<VehicleType>('20ft Closed');
+  const expiringVehicleDocs = scanComplianceExpiries({ vehicles, trips: [] }).expiringVehicleDocs;
   const [rcOk, setRcOk] = useState(true);
 
   async function handleAddDriver(e: React.FormEvent) {
@@ -259,9 +261,27 @@ export function PartnerFleetClient({
                   )}
                 </div>
                 <div className="mt-1 font-mono text-[11px] text-stone-500">
-                  Bank: {v.bank_account_no} ({v.bank_ifsc}) | Insurance:{' '}
+                  Bank: {v.bank_account_no} ({v.bank_ifsc}) | PUC: {v.puc_expiry || 'On File'} | Insurance:{' '}
                   {v.insurance_expiry || 'On File'} | Fitness: {v.fitness_expiry || 'On File'}
                 </div>
+                {expiringVehicleDocs.filter((d) => d.id === v.id).length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {expiringVehicleDocs
+                      .filter((d) => d.id === v.id)
+                      .map((doc) => (
+                        <span
+                          key={`${doc.id}-${doc.docType}`}
+                          className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-bold ${
+                            doc.expired
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {doc.docType} {doc.expired ? 'EXPIRED' : `due in ${doc.daysRemaining}d`}
+                        </span>
+                      ))}
+                  </div>
+                )}
                 <details className="mt-3 border-t border-stone-100 pt-2">
                   <summary className="cursor-pointer font-bold text-stone-700">
                     Vehicle trip / driver history ({history.length})

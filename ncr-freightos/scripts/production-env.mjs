@@ -74,5 +74,10 @@ export function validateProductionEnvironment(env) {
       issues.push('NOTIFICATION_CRON_SECRET must be at least 24 characters when notifications are configured.');
     }
   }
+
+  const recurringCron = env.RECURRING_CRON_SECRET?.trim() || '';
+  if (recurringCron && recurringCron.length < 24) {
+    issues.push('RECURRING_CRON_SECRET must be at least 24 characters when configured.');
+  }
   return issues;
 }

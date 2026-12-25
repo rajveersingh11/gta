@@ -31,6 +31,7 @@ import {
 } from '@/lib/utils/operations';
 import { useToast } from '@/components/ui/ToastProvider';
 import { PhotoLightbox } from '@/components/ui/PhotoLightbox';
+import { LiveCameraModal } from '@/components/driver/LiveCameraModal';
 import { FlowVideoPlayer } from '@/components/ui/FlowVideoPlayer';
 import { FLOW_MEDIA_ASSETS } from '@/lib/constants/mediaAssets';
 import {
@@ -145,6 +146,10 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
   const [expenseDescription, setExpenseDescription] = useState('');
   const [expenseReceipt, setExpenseReceipt] = useState<File | null>(null);
   const [expenseBusy, setExpenseBusy] = useState(false);
+  const [waypointBusy, setWaypointBusy] = useState<string | null>(null);
+  const [cameraTarget, setCameraTarget] = useState<
+    { kind: 'pod_slot'; slot: PhotoSlot; title: string } | { kind: 'expense_receipt'; title: string } | null
+  >(null);
   const [submittedExpenses, setSubmittedExpenses] = useState<
     Array<{ id: string; category: string; amount: number; description: string; status: string }>
   >([]);
@@ -504,6 +509,7 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
       form.append('bucket', 'pod-photos');
       form.append('key', slot);
       form.append('tripId', trip.id);
+      form.append('captureMode', 'IN_APP_CAMERA');
       if (driverToken) form.append('driverToken', driverToken);
 
       const uploadRes = await fetch('/api/storage/upload', {
@@ -612,6 +618,7 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
       formData.append('description', expenseDescription.trim());
       if (expenseReceipt) {
         formData.append('evidence', expenseReceipt);
+        formData.append('captureMode', 'IN_APP_CAMERA');
       }
       const res = await fetch('/api/driver/expenses', {
         method: 'POST',
@@ -638,6 +645,40 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
       pushToast(err instanceof Error ? err.message : 'Expense claim failed', 'error');
     } finally {
       setExpenseBusy(false);
+    }
+  }
+
+  async function handleWaypointEvent(waypointId: string, waypointEvent: 'arrive' | 'depart') {
+    const driverToken = getDriverTokenFromUrl();
+    if (!driverToken) {
+      pushToast('Valid driver token is required.', 'error');
+      return;
+    }
+    setWaypointBusy(waypointId);
+    try {
+      const res = await fetch(`/api/trips/${trip.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_waypoint',
+          waypointId,
+          waypointEvent,
+          driverToken,
+        }),
+      });
+      const json = (await res.json()) as { driverTrip?: DriverTripView; error?: string };
+      if (!res.ok || !json.driverTrip) {
+        throw new Error(json.error || 'Unable to update stop checkpoint.');
+      }
+      setTrip(json.driverTrip);
+      pushToast(
+        waypointEvent === 'arrive' ? 'Stop arrival recorded.' : 'Stop departure recorded.',
+        'success'
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Stop update failed', 'error');
+    } finally {
+      setWaypointBusy(null);
     }
   }
 
@@ -979,6 +1020,61 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
           )}
 
           {/* 3-Step Driver Check-In Actions */}
+          {(trip.waypoints?.length || 0) > 0 && (
+            <div className="rounded-2xl border border-stone-800 bg-[#24211f] p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#f4d06f]">
+                  Multi-Stop Checkpoints ({trip.waypoints!.length})
+                </h2>
+              </div>
+              <div className="space-y-2">
+                {trip.waypoints!.map((wp) => (
+                  <div
+                    key={wp.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-700 bg-stone-900 p-3"
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-white">
+                        #{wp.seq_order} {wp.stop_type}: {wp.location_name}
+                      </div>
+                      <div className="text-[11px] text-stone-400">
+                        {wp.city || 'Route Stop'}
+                        {wp.arrived_at ? ` • Arrived ${formatShortTime(wp.arrived_at)}` : ''}
+                        {wp.departed_at ? ` • Departed ${formatShortTime(wp.departed_at)}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex gap-1.5">
+                      {!wp.arrived_at && (
+                        <button
+                          type="button"
+                          disabled={waypointBusy === wp.id || !isOnline}
+                          onClick={() => void handleWaypointEvent(wp.id, 'arrive')}
+                          className="rounded-lg bg-[#f4d06f] px-2.5 py-1.5 text-[11px] font-extrabold text-[#24211f] disabled:opacity-50"
+                        >
+                          Arrived
+                        </button>
+                      )}
+                      {wp.arrived_at && !wp.departed_at && (
+                        <button
+                          type="button"
+                          disabled={waypointBusy === wp.id || !isOnline}
+                          onClick={() => void handleWaypointEvent(wp.id, 'depart')}
+                          className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white disabled:opacity-50"
+                        >
+                          Departed
+                        </button>
+                      )}
+                      {wp.departed_at && (
+                        <span className="rounded-lg bg-emerald-900/50 px-2 py-1 text-[10px] font-bold text-emerald-300">
+                          Done ✓
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="rounded-2xl border border-stone-800 bg-[#24211f] p-4 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#f4d06f]">
@@ -1254,15 +1350,18 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
                     )}
                   </div>
                 )}
-                <label className="block cursor-pointer active:scale-[0.99]">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    className="hidden"
-                    disabled={isBusy || otpLocked}
-                    onChange={(e) => handleFileSelect(step.slot, e.target.files?.[0])}
-                  />
+                <button
+                  type="button"
+                  disabled={isBusy || otpLocked}
+                  onClick={() =>
+                    setCameraTarget({
+                      kind: 'pod_slot',
+                      slot: step.slot,
+                      title: lang === 'hi' ? step.titleHi : step.titleEn,
+                    })
+                  }
+                  className="block w-full cursor-pointer text-left active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
+                >
                   <div className="flex items-center justify-between gap-3">
                     <div>
                       <div className="text-sm font-extrabold text-white">
@@ -1290,12 +1389,12 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
                     {isBusy
                       ? 'Compressing (<180 KB) & uploading...'
                       : uploadedUrl
-                        ? `PHOTO SAVED${kb ? ` (${kb} KB)` : ''} — Tap card to retake`
+                        ? `PHOTO SAVED${kb ? ` (${kb} KB)` : ''} — Tap to retake live`
                         : lang === 'hi'
-                          ? 'PHOTO KHINCHNE KE LIYE DABAYEIN'
-                          : 'TAP TO CAPTURE PHOTO'}
+                          ? 'LIVE CAMERA KHOLNE KE LIYE DABAYEIN'
+                          : 'TAP TO CAPTURE LIVE PHOTO'}
                   </div>
-                </label>
+                </button>
 
                 {uploadedUrl && (
                   <button
@@ -1384,18 +1483,23 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
               />
 
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-700 bg-[#181614] px-3 py-2 text-[11px] font-bold text-stone-300 hover:border-[#f4d06f]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCameraTarget({
+                      kind: 'expense_receipt',
+                      title: 'Capture Live Receipt Photo',
+                    })
+                  }
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-700 bg-[#181614] px-3 py-2 text-[11px] font-bold text-stone-300 hover:border-[#f4d06f]"
+                >
                   <Camera className="h-3.5 w-3.5 text-[#f4d06f]" />
                   <span>
-                    {expenseReceipt ? expenseReceipt.name.slice(0, 22) : 'Attach Receipt (optional)'}
+                    {expenseReceipt
+                      ? `Live Receipt Ready (${Math.round(expenseReceipt.size / 1024)} KB)`
+                      : 'Capture Live Receipt (optional)'}
                   </span>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,application/pdf"
-                    className="hidden"
-                    onChange={(e) => setExpenseReceipt(e.target.files?.[0] || null)}
-                  />
-                </label>
+                </button>
                 <button
                   type="submit"
                   disabled={expenseBusy || !isOnline}
@@ -1577,6 +1681,26 @@ export function DriverPodClient({ initialTrip }: { initialTrip: DriverTripView }
         label={lightbox?.label || ''}
         onClose={() => setLightbox(null)}
       />
+
+      {cameraTarget && (
+        <LiveCameraModal
+          open
+          title={cameraTarget.title}
+          lrNumber={trip.lr_number}
+          onClose={() => setCameraTarget(null)}
+          onCapture={(file) => {
+            const target = cameraTarget;
+            setCameraTarget(null);
+            if (target.kind === 'pod_slot') {
+              void handleFileSelect(target.slot, file);
+            } else {
+              void compressDriverPhoto(file)
+                .then((compressed) => setExpenseReceipt(compressed))
+                .catch(() => setExpenseReceipt(file));
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

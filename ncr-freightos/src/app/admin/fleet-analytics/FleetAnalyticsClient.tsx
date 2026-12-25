@@ -46,10 +46,20 @@ interface DowntimeRecord {
   reason: string;
 }
 
+interface ExpiringVehicleDoc {
+  id: string;
+  vehicle_number: string;
+  docType: 'PUC' | 'INSURANCE' | 'FITNESS';
+  expiryDate: string;
+  daysRemaining: number;
+  expired: boolean;
+}
+
 interface AnalyticsPayload {
   truncationWarning?: boolean;
   costByCategory?: Record<string, number>;
   vehicles: VehicleMetric[];
+  expiringVehicleDocs?: ExpiringVehicleDoc[];
   vehicleOptions: VehicleOption[];
   tripOptions: TripOption[];
   costs: CostRecord[];
@@ -253,6 +263,29 @@ export function FleetAnalyticsClient() {
           </button>
         </div>
       </header>
+
+      {(payload.expiringVehicleDocs?.length || 0) > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+          <div className="font-bold">
+            Vehicle Compliance Expiries ({payload.expiringVehicleDocs!.length} document(s) due within 7 days or expired)
+          </div>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            {payload.expiringVehicleDocs!.slice(0, 8).map((doc, idx) => (
+              <span
+                key={`${doc.id}-${doc.docType}-${idx}`}
+                className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold ${
+                  doc.expired
+                    ? 'bg-rose-100 text-rose-800'
+                    : 'bg-amber-200/70 text-amber-900'
+                }`}
+              >
+                {doc.vehicle_number} · {doc.docType}{' '}
+                {doc.expired ? 'EXPIRED' : `${doc.daysRemaining}d left`}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
       {notice && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}

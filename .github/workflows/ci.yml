@@ -42,6 +42,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
       - name: Verify production configuration checks
         run: npm run verify:config
 
@@ -81,4 +84,55 @@ jobs:
         run: |
           if [ -f "$RUNNER_TEMP/ncr-freightos-app.pid" ]; then
             kill "$(cat "$RUNNER_TEMP/ncr-freightos-app.pid")" 2>/dev/null || true
+          fi
+
+  verify_supabase:
+    if: github.event_name == 'workflow_dispatch' && vars.RUN_SUPABASE_E2E == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      APP_ORIGIN: http://127.0.0.1:3100
+      TEST_BASE_URL: http://127.0.0.1:3100
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ncr-freightos/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Start Supabase-backed app
+        run: |
+          npx next start --hostname 127.0.0.1 --port 3100 > "$RUNNER_TEMP/ncr-freightos-sb.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/ncr-freightos-sb.pid"
+          for attempt in $(seq 1 60); do
+            if curl --silent --fail "$TEST_BASE_URL/api/health" > /dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/ncr-freightos-sb.log"
+          exit 1
+
+      - name: Run live-Supabase E2E checks
+        run: node scripts/verify-supabase.mjs
+
+      - name: Stop Supabase-backed app
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/ncr-freightos-sb.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/ncr-freightos-sb.pid")" 2>/dev/null || true
           fi

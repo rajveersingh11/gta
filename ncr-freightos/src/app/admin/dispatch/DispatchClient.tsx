@@ -112,6 +112,9 @@ export function DispatchClient({
   const [clientFreight, setClientFreight] = useState('22000');
   const [truckHire, setTruckHire] = useState('19500');
   const [adminCreditOverride, setAdminCreditOverride] = useState(false);
+  const [waypointsDraft, setWaypointsDraft] = useState<
+    Array<{ stop_type: 'PICKUP' | 'DROP'; location_name: string; city: string }>
+  >([]);
 
   // Manual UTR modal state
   const [eventType, setEventType] = useState<PaymentEventType>('CLIENT_ADV_IN');
@@ -293,6 +296,17 @@ export function DispatchClient({
           client_freight: Number(clientFreight),
           truck_hire: Number(truckHire),
           admin_credit_override: adminCreditOverride,
+          ...(waypointsDraft.filter((w) => w.location_name.trim().length >= 2).length > 0
+            ? {
+                waypoints: waypointsDraft
+                  .filter((w) => w.location_name.trim().length >= 2)
+                  .map((w) => ({
+                    stop_type: w.stop_type,
+                    location_name: w.location_name.trim(),
+                    city: w.city.trim() || undefined,
+                  })),
+              }
+            : {}),
         }),
       });
       const json = (await res.json()) as { error?: string };
@@ -300,6 +314,7 @@ export function DispatchClient({
       await refreshBundles();
       setShowNewTrip(false);
       setAdminCreditOverride(false);
+      setWaypointsDraft([]);
       pushToast('Trip booked & linked to 80/20 margin ledger.', 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Error creating trip', 'error');
@@ -1329,6 +1344,38 @@ export function DispatchClient({
               </div>
             </div>
 
+            {/* Multi-Stop Waypoints */}
+            {(drawerBundle.waypoints?.length || 0) > 0 && (
+              <div className="rounded-xl border border-stone-200 bg-stone-50 p-3.5">
+                <div className="mb-2 font-bold text-[#24211f]">
+                  Multi-Stop Route ({drawerBundle.waypoints!.length} stops)
+                </div>
+                <div className="space-y-1.5">
+                  {drawerBundle.waypoints!.map((wp) => (
+                    <div
+                      key={wp.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px]"
+                    >
+                      <div>
+                        <span className="mr-1.5 rounded bg-stone-200 px-1.5 py-0.5 font-mono text-[10px] font-bold">
+                          #{wp.seq_order} {wp.stop_type}
+                        </span>
+                        <span className="font-semibold text-[#24211f]">{wp.location_name}</span>
+                        {wp.city ? <span className="text-stone-500"> ({wp.city})</span> : null}
+                      </div>
+                      <span className="font-mono text-[10px] text-stone-600">
+                        {wp.departed_at
+                          ? 'Departed ✓'
+                          : wp.arrived_at
+                            ? 'Arrived'
+                            : 'Pending'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* UTR Timeline */}
             <div>
               <div className="mb-2 font-bold text-[#24211f]">UTR Audit Timeline</div>
@@ -1547,6 +1594,84 @@ export function DispatchClient({
                     className="w-full rounded-lg border border-stone-300 p-2 font-mono font-bold"
                   />
                 </div>
+              </div>
+
+              <div className="rounded-xl border border-stone-200 bg-stone-50 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-[#24211f]">
+                    Multi-Stop Waypoints (Optional)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWaypointsDraft((prev) =>
+                        prev.length >= 10
+                          ? prev
+                          : [...prev, { stop_type: 'DROP', location_name: '', city: '' }]
+                      )
+                    }
+                    className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-bold text-[#24211f] hover:bg-stone-100"
+                  >
+                    + Add Stop
+                  </button>
+                </div>
+                {waypointsDraft.length > 0 && (
+                  <div className="mt-2 space-y-2">
+                    {waypointsDraft.map((wp, idx) => (
+                      <div key={idx} className="grid grid-cols-12 gap-1.5">
+                        <select
+                          value={wp.stop_type}
+                          onChange={(e) =>
+                            setWaypointsDraft((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, stop_type: e.target.value as 'PICKUP' | 'DROP' }
+                                  : item
+                              )
+                            )
+                          }
+                          className="col-span-3 rounded-lg border border-stone-300 bg-white p-1.5 text-[11px] font-bold"
+                        >
+                          <option value="PICKUP">PICKUP</option>
+                          <option value="DROP">DROP</option>
+                        </select>
+                        <input
+                          placeholder="Stop / Plant Name"
+                          value={wp.location_name}
+                          onChange={(e) =>
+                            setWaypointsDraft((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, location_name: e.target.value } : item
+                              )
+                            )
+                          }
+                          className="col-span-5 rounded-lg border border-stone-300 bg-white p-1.5 text-[11px]"
+                        />
+                        <input
+                          placeholder="City"
+                          value={wp.city}
+                          onChange={(e) =>
+                            setWaypointsDraft((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, city: e.target.value } : item
+                              )
+                            )
+                          }
+                          className="col-span-3 rounded-lg border border-stone-300 bg-white p-1.5 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWaypointsDraft((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="col-span-1 rounded-lg border border-stone-300 bg-white text-[11px] font-bold text-rose-600"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between rounded-xl bg-stone-100 p-3 font-mono">

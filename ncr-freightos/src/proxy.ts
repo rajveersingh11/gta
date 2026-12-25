@@ -14,21 +14,29 @@ export function proxy(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set('x-request-id', requestId);
 
-  const reject = (error: string, status: number) => {
-    const res = NextResponse.json({ error, requestId }, { status });
+  const withApiHeaders = (res: NextResponse) => {
     res.headers.set('x-request-id', requestId);
+    if (
+      request.nextUrl.pathname.startsWith('/api/') &&
+      !request.nextUrl.pathname.startsWith('/api/media/') &&
+      !res.headers.has('Cache-Control')
+    ) {
+      res.headers.set('Cache-Control', 'no-store');
+    }
     return res;
   };
+
+  const reject = (error: string, status: number) =>
+    withApiHeaders(NextResponse.json({ error, requestId }, { status }));
 
   if (
     !request.nextUrl.pathname.startsWith('/api/') ||
     !WRITE_METHODS.has(request.method) ||
     request.nextUrl.pathname.startsWith('/api/webhooks/') ||
+    request.nextUrl.pathname.startsWith('/api/cron/') ||
     request.nextUrl.pathname === '/api/notifications/dispatch'
   ) {
-    const res = NextResponse.next({ request: { headers: requestHeaders } });
-    res.headers.set('x-request-id', requestId);
-    return res;
+    return withApiHeaders(NextResponse.next({ request: { headers: requestHeaders } }));
   }
 
   const origin = request.headers.get('origin');
@@ -51,9 +59,7 @@ export function proxy(request: NextRequest) {
     return reject('Cross-origin request rejected.', 403);
   }
 
-  const res = NextResponse.next({ request: { headers: requestHeaders } });
-  res.headers.set('x-request-id', requestId);
-  return res;
+  return withApiHeaders(NextResponse.next({ request: { headers: requestHeaders } }));
 }
 
 export const config = {

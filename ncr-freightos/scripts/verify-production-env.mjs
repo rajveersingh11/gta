@@ -112,5 +112,18 @@ assert.deepEqual(
   }),
   []
 );
+assert.ok(
+  validateProductionEnvironment({
+    ...validEnvironment,
+    RECURRING_CRON_SECRET: 'too-short',
+  }).some((issue) => issue.startsWith('RECURRING_CRON_SECRET'))
+);
+assert.deepEqual(
+  validateProductionEnvironment({
+    ...validEnvironment,
+    RECURRING_CRON_SECRET: 'recurring-cron-secret-24-chars',
+  }),
+  []
+);
 
 console.log('Production environment validation checks passed.');

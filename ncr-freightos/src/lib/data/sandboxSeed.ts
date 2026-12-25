@@ -15,6 +15,7 @@ import {
   RecurringBookingTemplate,
   Trip,
   TripFinancials,
+  TripWaypoint,
   Vehicle,
 } from '@/types/freight';
 import { DEFAULT_FIRM_SETTINGS, TEN_POINT_KYC_STEPS } from '@/lib/constants/rateCard';
@@ -35,6 +36,7 @@ export interface SandboxDatabase {
   invoice_disputes: InvoiceDispute[];
   vehicles: Vehicle[];
   trips: Trip[];
+  trip_waypoints?: TripWaypoint[];
   financials: TripFinancials[];
   payment_events: PaymentEvent[];
 }
@@ -668,6 +670,7 @@ export function createInitialSandboxDb(): SandboxDatabase {
     invoice_disputes: [],
     vehicles,
     trips,
+    trip_waypoints: [],
     financials,
     payment_events,
   };

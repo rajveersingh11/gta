@@ -160,6 +160,24 @@ async function run() {
     created.userIds.push(clientPayload.session.uid);
     created.clientIds.push(clientId);
 
+    // Duplicate GSTIN must return 409
+    const dupGstin = await fetchText('/api/auth/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        role: 'client',
+        displayName: `Dup Client ${RUN_ID}`,
+        email: `dup-client-${RUN_ID}@testfactory.invalid`,
+        phone: `+919811${DIGITS_6}`,
+        password: 'Password123',
+        companyName: `Dup Packaging ${RUN_ID}`,
+        gstin: `09AABCE${DIGITS_4}F1Z9`,
+        industrialHub: 'Noida Sector 63',
+        billingAddress: 'Plot 1, Sector 63, Noida, UP',
+      }),
+    });
+    assert.equal(dupGstin.res.status, 409, `Expected 409 on duplicate GSTIN, got ${dupGstin.res.status}`);
+
     const partnerEmail = `e2e-partner-${RUN_ID}@testfleet.invalid`;
     const partnerSignup = await fetchText('/api/auth/signup', {
       method: 'POST',
@@ -293,14 +311,49 @@ async function run() {
         truck_hire: 8500,
         detention_free_hours: 12,
         admin_credit_override: true,
+        waypoints: [
+          { stop_type: 'PICKUP', location_name: 'Noida Plant A', city: 'Noida' },
+          { stop_type: 'DROP', location_name: 'Jaipur Depot B', city: 'Jaipur' },
+        ],
       }),
     });
     assert.equal(adminCreated.res.status, 201, `Admin override trip failed: ${adminCreated.text}`);
-    const trip = JSON.parse(adminCreated.text).bundle.trip;
+    const createdBundle = JSON.parse(adminCreated.text).bundle;
+    const trip = createdBundle.trip;
     created.tripIds.push(trip.id);
     assert.equal(trip.detention_free_hours, 12);
     assert.match(String(trip.pod_otp_code), /^\d{6}$/);
-    console.log('✓ P1 Credit Gate (402 / 409 / override 201) verified in live Postgres');
+    assert.equal(createdBundle.waypoints?.length, 2, 'Expected 2 waypoints on created trip');
+    console.log('✓ P1 Credit Gate (402 / 409 / override 201) & P3.3 waypoints verified in live Postgres');
+
+    // P3.3 Driver waypoint arrive/depart
+    const wpId = createdBundle.waypoints[0].id;
+    const wpArrive = await fetchText(`/api/trips/${trip.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'update_waypoint',
+        waypointId: wpId,
+        waypointEvent: 'arrive',
+        driverToken: trip.driver_token,
+      }),
+    });
+    assert.equal(wpArrive.res.status, 200, `Waypoint arrive failed: ${wpArrive.text}`);
+    assert.ok(JSON.parse(wpArrive.text).driverTrip.waypoints[0].arrived_at);
+
+    const wpDepart = await fetchText(`/api/trips/${trip.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'update_waypoint',
+        waypointId: wpId,
+        waypointEvent: 'depart',
+        driverToken: trip.driver_token,
+      }),
+    });
+    assert.equal(wpDepart.res.status, 200, `Waypoint depart failed: ${wpDepart.text}`);
+    assert.ok(JSON.parse(wpDepart.text).driverTrip.waypoints[0].departed_at);
+    console.log('✓ P3.3 Driver multi-stop waypoint arrive/depart verified');
 
     // 8. Privacy projections across Driver, Partner, and Public /api/track
     const drvLookup = await fetchText('/api/driver/lookup', {
@@ -432,6 +485,11 @@ async function run() {
       headers: { cookie: adminCookie },
     });
     assert.equal(notifList.res.status, 200, `Notifications GET failed: ${notifList.text}`);
+    assert.equal(
+      notifList.res.headers.get('cache-control'),
+      'no-store',
+      'Expected Cache-Control: no-store on authenticated /api/* response'
+    );
     const notifPayload = JSON.parse(notifList.text);
     assert.equal(typeof notifPayload.providerStatus?.webhookConfigured, 'boolean');
 
@@ -443,6 +501,41 @@ async function run() {
     assert.equal(dispatchNow.res.status, 200, `Notifications dispatchNow failed: ${dispatchNow.text}`);
     assert.equal(JSON.parse(dispatchNow.text).success, true);
     console.log('✓ P2.2/P2.3 Outbox diagnostics & on-demand compliance/reminder scan verified');
+
+    // 12. P3.1 Fleet Analytics expiringVehicleDocs & P3.2 Recurring Cron endpoint
+    const fleetAnalytics = await fetchText('/api/admin/fleet-analytics?days=30', {
+      headers: { cookie: adminCookie },
+    });
+    assert.equal(fleetAnalytics.res.status, 200, `Fleet analytics failed: ${fleetAnalytics.text}`);
+    assert.ok(
+      Array.isArray(JSON.parse(fleetAnalytics.text).expiringVehicleDocs),
+      'Expected expiringVehicleDocs array in fleet analytics'
+    );
+
+    const cronSecret =
+      process.env.RECURRING_CRON_SECRET?.trim() ||
+      process.env.NOTIFICATION_CRON_SECRET?.trim() ||
+      '';
+    // Verify originless server-to-server cron POST bypasses proxy origin check.
+    const recurringCron = await fetch(`${BASE_URL}/api/cron/recurring-bookings`, {
+      method: 'POST',
+      headers: {
+        'x-real-ip': TEST_CLIENT_IP,
+        ...(cronSecret ? { authorization: `Bearer ${cronSecret}` } : {}),
+      },
+    });
+    const recurringCronText = await recurringCron.text();
+    if (cronSecret) {
+      assert.equal(recurringCron.status, 200, `Recurring cron failed: ${recurringCronText}`);
+      assert.equal(JSON.parse(recurringCronText).ok, true);
+    } else {
+      assert.equal(
+        recurringCron.status,
+        401,
+        `Expected fail-closed 401 when cron secret is unset, got ${recurringCron.status}`
+      );
+    }
+    console.log('✓ P3.1 Fleet compliance expiries & P3.2 recurring booking cron verified');
 
     console.log('\nALL LIVE-SUPABASE E2E CHECKS PASSED.');
   } finally {

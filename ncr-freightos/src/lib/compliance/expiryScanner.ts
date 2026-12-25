@@ -9,6 +9,15 @@ export interface VehiclePucExpiryItem {
   expired: boolean;
 }
 
+export interface VehicleDocExpiryItem {
+  id: string;
+  vehicle_number: string;
+  docType: 'PUC' | 'INSURANCE' | 'FITNESS';
+  expiryDate: string;
+  daysRemaining: number;
+  expired: boolean;
+}
+
 export interface TripEwayBillExpiryItem {
   id: string;
   lr_number: string;
@@ -22,11 +31,18 @@ export interface TripEwayBillExpiryItem {
 
 export interface ComplianceExpiryScanResult {
   expiringPuc: VehiclePucExpiryItem[];
+  expiringVehicleDocs: VehicleDocExpiryItem[];
   expiringEwayBills: TripEwayBillExpiryItem[];
 }
 
 export function scanComplianceExpiries(input: {
-  vehicles: Array<{ id: string; vehicle_number: string; puc_expiry?: string | null }>;
+  vehicles: Array<{
+    id: string;
+    vehicle_number: string;
+    puc_expiry?: string | null;
+    insurance_expiry?: string | null;
+    fitness_expiry?: string | null;
+  }>;
   trips: Array<{
     id: string;
     lr_number: string;
@@ -44,18 +60,37 @@ export function scanComplianceExpiries(input: {
   const ewbHorizonMs = nowMs + 24 * 60 * 60 * 1000;
 
   const expiringPuc: VehiclePucExpiryItem[] = [];
+  const expiringVehicleDocs: VehicleDocExpiryItem[] = [];
   for (const v of input.vehicles) {
-    if (!v.puc_expiry) continue;
-    const expiryMs = Date.parse(v.puc_expiry);
-    if (Number.isNaN(expiryMs) || expiryMs > pucHorizonMs) continue;
-    const daysRemaining = Math.ceil((expiryMs - nowMs) / (24 * 60 * 60 * 1000));
-    expiringPuc.push({
-      id: v.id,
-      vehicle_number: v.vehicle_number,
-      puc_expiry: v.puc_expiry,
-      daysRemaining,
-      expired: expiryMs < nowMs,
-    });
+    const docChecks: Array<['PUC' | 'INSURANCE' | 'FITNESS', string | null | undefined]> = [
+      ['PUC', v.puc_expiry],
+      ['INSURANCE', v.insurance_expiry],
+      ['FITNESS', v.fitness_expiry],
+    ];
+    for (const [docType, rawDate] of docChecks) {
+      if (!rawDate) continue;
+      const expiryMs = Date.parse(rawDate);
+      if (Number.isNaN(expiryMs) || expiryMs > pucHorizonMs) continue;
+      const daysRemaining = Math.ceil((expiryMs - nowMs) / (24 * 60 * 60 * 1000));
+      const expired = expiryMs < nowMs;
+      expiringVehicleDocs.push({
+        id: v.id,
+        vehicle_number: v.vehicle_number,
+        docType,
+        expiryDate: rawDate,
+        daysRemaining,
+        expired,
+      });
+      if (docType === 'PUC') {
+        expiringPuc.push({
+          id: v.id,
+          vehicle_number: v.vehicle_number,
+          puc_expiry: rawDate,
+          daysRemaining,
+          expired,
+        });
+      }
+    }
   }
 
   const expiringEwayBills: TripEwayBillExpiryItem[] = [];
@@ -84,7 +119,7 @@ export function scanComplianceExpiries(input: {
     });
   }
 
-  return { expiringPuc, expiringEwayBills };
+  return { expiringPuc, expiringVehicleDocs, expiringEwayBills };
 }
 
 export async function queueComplianceExpiryAlerts(): Promise<{

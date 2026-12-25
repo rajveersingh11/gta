@@ -40,6 +40,7 @@ export async function POST(req: Request) {
     const key = String(form.get('key') || 'upload').replace(/[^a-zA-Z0-9_-]/g, '');
     const tripId = String(form.get('tripId') || '');
     const driverToken = String(form.get('driverToken') || '');
+    const captureMode = String(form.get('captureMode') || '').trim() || null;
 
     if (!(file instanceof File)) {
       return NextResponse.json({ error: 'File is required.' }, { status: 400 });
@@ -217,6 +218,7 @@ export async function POST(req: Request) {
         bucket,
         contentType: file.type,
         sizeKb: Math.round(file.size / 1024),
+        captureMode,
       },
     });
 

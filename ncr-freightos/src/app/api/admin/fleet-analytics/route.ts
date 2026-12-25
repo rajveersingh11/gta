@@ -5,6 +5,7 @@ import { recordOperationalAudit } from '@/lib/audit/operations';
 import { getServerSession } from '@/lib/auth/session';
 import { enforceApiRateLimit } from '@/lib/api/rateLimit';
 import { matchesDeclaredMime } from '@/lib/utils/fileSignatures';
+import { scanComplianceExpiries } from '@/lib/compliance/expiryScanner';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/server';
 import {
   deletePrivateObject,
@@ -107,7 +108,11 @@ export async function GET(req: Request) {
       costsResult,
       downtimeResult,
     ] = await Promise.all([
-        client.from('vehicles').select('id, vehicle_number, created_at').order('vehicle_number').limit(1000),
+        client
+          .from('vehicles')
+          .select('id, vehicle_number, puc_expiry, insurance_expiry, fitness_expiry, created_at')
+          .order('vehicle_number')
+          .limit(1000),
         client.from('trips')
           .select('id, lr_number, vehicle_id, trip_date, departed_at, unloaded_at, pod_status, cancellation_status')
           .gte('trip_date', startDate)
@@ -230,10 +235,15 @@ export async function GET(req: Request) {
       costByCategory[cost.category] =
         (costByCategory[cost.category] || 0) + Number(cost.amount);
     }
+    const complianceScan = scanComplianceExpiries({
+      vehicles: vehiclesResult.data || [],
+      trips: [],
+    });
     return NextResponse.json({
       days: rawDays,
       truncationWarning,
       vehicles: metrics,
+      expiringVehicleDocs: complianceScan.expiringVehicleDocs,
       costs,
       costByCategory,
       vehicleOptions: vehiclesResult.data || [],
