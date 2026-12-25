@@ -104,7 +104,7 @@ export async function POST(req: Request) {
         }
       session = {
           role: portalUser.role,
-          uid: verified.uid,
+          uid: portalUser.id,
           displayName: portalUser.display_name,
           email: portalUser.email,
           phone: portalUser.phone || verified.phone_number,

@@ -2168,13 +2168,19 @@ export async function listPortalUsers(): Promise<Omit<PortalUser, 'password_hash
 
 export async function findPortalUserById(userId: string): Promise<PortalUser | null> {
   if (!isSupabaseAdminConfigured()) {
-    const found = readSandboxDb().portal_users.find((u) => u.id === userId);
+    const found = readSandboxDb().portal_users.find(
+      (u) => u.id === userId || u.firebase_uid === userId
+    );
     return found ? { ...found, is_active: found.is_active ?? true } : null;
   }
+  const isUuid =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      userId
+    );
   const { data, error } = await createSupabaseAdminClient()
     .from('portal_users')
     .select('*')
-    .eq('id', userId)
+    .eq(isUuid ? 'id' : 'firebase_uid', userId)
     .maybeSingle();
   if (error) throw new Error(error.message);
   return (data as PortalUser) || null;
